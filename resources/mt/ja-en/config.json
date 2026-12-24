@@ -1,0 +1,12 @@
+{
+  "add_source_bos": false,
+  "add_source_eos": false,
+  "bos_token": "<s>",
+  "ctranslate2_version": "4.9.4",
+  "decoder_start_token": "</s>",
+  "eos_token": "</s>",
+  "layer_norm_epsilon": null,
+  "loader": "MarianMTLoader",
+  "multi_query_attention": false,
+  "unk_token": "<unk>"
+}

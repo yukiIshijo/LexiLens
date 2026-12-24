@@ -1,0 +1,7 @@
+PySide6-Essentials==6.8.3
+rapidocr==3.10.1
+onnxruntime==1.23.2
+Pillow==11.3.0
+requests==2.34.2
+ctranslate2==4.9.4
+sentencepiece==0.2.3

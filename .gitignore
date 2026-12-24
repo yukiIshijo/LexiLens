@@ -1,0 +1,10 @@
+.venv/
+.cache/
+.pytest_cache/
+.test-home*/
+.demo-*/
+__pycache__/
+*.py[cod]
+build/
+dist/
+*.spec
