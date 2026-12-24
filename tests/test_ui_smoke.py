@@ -163,7 +163,22 @@ def test_ocr_window_load_image_and_translate(qapp, app_home, ocr_samples):
         assert window.history.items()[0].origin == "ocr"
         assert window.history.items()[0].translated_text == window._current_result.text
         assert Path(window.history.items()[0].capture_path).exists()
-        assert window.recent_list.count() == 1
+        # Recent lookups live in a dialog opened from the View menu; the
+        # restored 1.4.0 sidebar only drops that block (and open-translator).
+        from PySide6.QtWidgets import QListWidget
+
+        assert window._sidebar is not None
+        assert window._sidebar.findChildren(QListWidget) == []
+        assert window._sidebar.findChild(QListWidget) is None
+        window.action_recent.trigger()
+        _spin(qapp, 0.1)
+        dialog = window.recent_dialog
+        assert dialog is not None and dialog.isVisible()
+        assert dialog.list_widget.count() == 1
+        dialog.list_widget.itemClicked.emit(dialog.list_widget.item(0))
+        _spin(qapp, 0.1)
+        assert not dialog.isVisible()
+        assert window.ocr_edit.toPlainText() == window.history.items()[0].source_text
 
         # Editing OCR text and translating again updates the same history record.
         window.ocr_edit.setPlainText("こんにちは")

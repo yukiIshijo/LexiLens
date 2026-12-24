@@ -287,10 +287,10 @@ def test_multiple_pages_keep_individual_subtitles_and_share_page_numbers(qapp, a
         assert first.sequence == 1 and second.sequence == 2
         assert first.frame.index == 1 and second.frame.index == 2
         assert window._active_live_session() is first
-        assert window.live_btn.text() == "添加页面"
-        assert window.multi_btn.text() == "添加多框"
-        assert window.multi_btn.isEnabled() and window.live_btn.isEnabled()
-        assert not window.capture_btn.isEnabled()
+        assert window.action_live.text() == "添加页面"
+        assert window.action_multi.text() == "添加多框"
+        assert window.action_multi.isEnabled() and window.action_live.isEnabled()
+        assert not window.action_capture.isEnabled()
         assert window.isVisible() and not window.isMinimized()
         # Subtitle windows avoid overlapping each other as well as the region.
         assert not panel1.frameGeometry().intersects(panel2.frameGeometry())
@@ -371,7 +371,7 @@ def test_multiple_pages_keep_individual_subtitles_and_share_page_numbers(qapp, a
         assert window.ocr_edit.toPlainText() == "Good evening"
         assert window._current_result is not None and window._current_result.text == "晚上好"
         assert "停止页面 1" in panel2.stop_button.toolTip()
-        assert window.multi_btn.isEnabled() and window.live_btn.isEnabled()
+        assert window.action_multi.isEnabled() and window.action_live.isEnabled()
 
         panel2.pause_button.click()
         assert second.paused
@@ -384,8 +384,8 @@ def test_multiple_pages_keep_individual_subtitles_and_share_page_numbers(qapp, a
         assert window.page_tabs.count() == 0
         assert not panel2.isVisible()
         assert not window.ocr_badge.text().startswith("页面")
-        assert window.live_btn.text() == "实时选区翻译"
-        assert window.multi_btn.text() == "多框翻译"
+        assert window.action_live.text() == "实时选区翻译"
+        assert window.action_multi.text() == "多框翻译"
     finally:
         for session in list(window._live_sessions):
             window._end_live_session(session, restore_focus=False)
@@ -519,7 +519,7 @@ def test_changing_frame_region_retranslates_and_cancel_stops_page(qapp, app_home
 
 
 def test_subtitle_background_color_opacity_and_frame_color_apply_live(qapp, app_home, monkeypatch, tmp_path):
-    from PySide6.QtGui import QColor
+    from PySide6.QtGui import QColor, QFont
     from PySide6.QtWidgets import QColorDialog
 
     window = _make_live_window()
@@ -574,6 +574,25 @@ def test_subtitle_background_color_opacity_and_frame_color_apply_live(qapp, app_
         assert frame.color.name() == "#12ab34"
         assert window.frame_color_swatch.toolTip() == "#12AB34"
 
+        # Font size, colour and family apply live to the current subtitle and
+        # are inherited by pages created afterwards.
+        window.subtitle_font_size_spin.setValue(32)
+        _spin(qapp, 0.1)
+        assert window.config.get("subtitle_font_size") == 32
+        assert panel._font_size == 32
+        assert "font-size: 32px;" in panel.result_browser.styleSheet()
+        monkeypatch.setattr(QColorDialog, "getColor", staticmethod(lambda *args, **kwargs: QColor("#FFD166")))
+        window._choose_subtitle_font_color()
+        _spin(qapp, 0.1)
+        assert window.config.get("subtitle_font_color") == "#ffd166"
+        assert panel._font_color.name() == "#ffd166"
+        assert panel._text_color.name() == "#ffd166"
+        window._on_subtitle_font_family_changed(QFont("Microsoft YaHei UI"))
+        _spin(qapp, 0.05)
+        assert window.config.get("subtitle_font_family") == "Microsoft YaHei UI"
+        assert panel._font_family == "Microsoft YaHei UI"
+        assert "'Microsoft YaHei UI', 'Segoe UI'" in panel.result_browser.styleSheet()
+
         # A page created after the choice inherits the same colours.
         window._capture_live_region = lambda region: image
         second = window._add_live_session(image, _live_metadata(qapp.primaryScreen(), [600, 300, 520, 96], "b"))
@@ -582,6 +601,9 @@ def test_subtitle_background_color_opacity_and_frame_color_apply_live(qapp, app_
         assert second.panel is not None and second.panel is not panel
         assert second.panel._bg_color.name() == "#fff2cc"
         assert second.panel._bg_opacity == 55
+        assert second.panel._font_size == 32
+        assert second.panel._font_color.name() == "#ffd166"
+        assert second.panel._font_family == "Microsoft YaHei UI"
         assert second.panel.index_badge.text() == "2"
         assert _wait_until(qapp, lambda: second.last_result is not None and not second.busy, 30)
         window._end_live_session(second, restore_focus=False)
@@ -651,9 +673,8 @@ def test_capture_protection_toggle_persists_and_applies_to_existing_and_new_fram
     _show_window(qapp, window)
     session = second = None
     try:
-        button = window.capture_protection_btn
-        assert button.isCheckable() and button.isChecked()
-        assert button.text() == "截图录屏保护：开"
+        action = window.action_capture_protection
+        assert action.isCheckable() and action.isChecked()
         assert window.config.get("capture_protection") is True
         window._capture_live_region = lambda region: image
         session = window._add_live_session(
@@ -665,9 +686,9 @@ def test_capture_protection_toggle_persists_and_applies_to_existing_and_new_fram
 
         # Turning protection off removes capture exclusion from the main
         # window and existing frames, and persists the choice.
-        button.click()
+        action.trigger()
         _spin(qapp, 0.15)
-        assert not button.isChecked() and button.text() == "截图录屏保护：关"
+        assert not action.isChecked()
         assert window.config.get("capture_protection") is False
         assert session.frame.capture_protection is False
         assert '"capture_protection": false' in window.config.path.read_text(encoding="utf-8")
@@ -681,18 +702,18 @@ def test_capture_protection_toggle_persists_and_applies_to_existing_and_new_fram
         assert _wait_until(qapp, lambda: second.last_result is not None and not second.busy)
 
         # Turning it back on applies to every existing frame again.
-        button.click()
+        action.trigger()
         _spin(qapp, 0.15)
-        assert button.isChecked() and button.text() == "截图录屏保护：开"
+        assert action.isChecked()
         assert window.config.get("capture_protection") is True
         assert session.frame.capture_protection is True
         assert second.frame.capture_protection is True
 
         # A config reload (for example after editing while focus was elsewhere)
-        # is reflected in the button and applied to live frames.
+        # is reflected in the menu action and applied to live frames.
         window.config.set("capture_protection", False)
         window._refresh_external_state()
-        assert not button.isChecked() and button.text() == "截图录屏保护：关"
+        assert not action.isChecked()
         assert session.frame.capture_protection is False
         assert second.frame.capture_protection is False
     finally:

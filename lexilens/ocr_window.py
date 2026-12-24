@@ -16,19 +16,22 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import (
-    QAbstractNativeEventFilter, QByteArray, QBuffer, QEvent, QIODevice, QProcess, QRect, QSize, QTimer, Qt,
+    QAbstractNativeEventFilter, QByteArray, QBuffer, QEvent, QIODevice, QProcess, QRect, QSize, QTimer, QUrl, Qt,
 )
-from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication, QImage, QKeySequence, QPixmap, QShortcut
+from PySide6.QtGui import (
+    QAction, QActionGroup, QColor, QDesktopServices, QFont, QGuiApplication, QImage, QKeySequence, QPixmap, QShortcut,
+)
 from PySide6.QtWidgets import (
-    QApplication, QColorDialog, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
-    QScrollArea, QSizePolicy, QSlider, QStackedWidget, QTabBar, QTextBrowser, QVBoxLayout, QWidget,
+    QApplication, QColorDialog, QComboBox, QDialog, QFileDialog, QFontComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
+    QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider,
+    QSpinBox, QStackedWidget, QTabBar, QTextBrowser, QVBoxLayout, QWidget,
 )
 
-from .config import ConfigStore
+from . import APP_NAME, __version__
+from .config import DEFAULT_CONFIG, ConfigStore
 from .history import HistoryItem, HistoryStore
 from .languages import detect_language, language_label
-from .live_panel import LiveTranslationPanel, choose_panel_position
+from .live_panel import LiveTranslationPanel, _luminance, choose_panel_position
 from .live_session import LiveSession, grab_live_region
 from .modes import engine_label, normalize_ocr_mode
 from .ocr_engine import OCR_LANGUAGE_IDS, OCR_LANGUAGE_LABELS, OcrRecognizer, ocr_language_label
@@ -38,8 +41,9 @@ from .region_frame import exclude_from_capture
 from .service import TranslationService
 from .ui.dictionary_dialogs import button, confirm_dialog
 from .ui.icons import status_dot
+from .ui.recent_lookups import RecentLookupsDialog
 from .ui.theme import COLORS
-from .ui.widgets import Card, SegmentedControl, Toast, app_icon, clear_layout, logo_pixmap
+from .ui.widgets import Card, Toast, app_icon, clear_layout, logo_pixmap
 from .workers import OcrWorker, TranslateWorker
 
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tif", ".tiff"}
@@ -141,6 +145,7 @@ class OcrWindow(QMainWindow):
         self._close_pending = False
         self._active_live_id: int | None = None
         self._rebuilding_pages = False
+        self.recent_dialog: RecentLookupsDialog | None = None
         self._translate_seq = 0
         self._hotkey_filter: GlobalHotkeyFilter | None = None
         self._hotkey_attempted = False
@@ -182,6 +187,9 @@ class OcrWindow(QMainWindow):
         self._root_layout = root
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
+        # Restored 1.4.0-style left sidebar.  The block between "截图录屏保护"
+        # and the bottom "实时监听" footer (recent lookups and the open-translator
+        # button) stays removed; recent lookups remain in the View menu dialog.
         self._sidebar = self._build_sidebar()
         root.addWidget(self._sidebar)
 
@@ -208,22 +216,9 @@ class OcrWindow(QMainWindow):
         titles.addWidget(subtitle)
         head.addLayout(titles)
         head.addStretch(1)
-        mode_label = QLabel("翻译引擎")
-        mode_label.setObjectName("Muted")
-        head.addWidget(mode_label)
-        mode = normalize_ocr_mode(self.config.get("ocr_mode"))
-        self.mode_switch = SegmentedControl(
-            [("smart", "智能"), ("neural", "本地神经"), ("deepseek", "DeepSeek")], value=mode
-        )
-        self.mode_switch.button("smart").setToolTip(
-            "智能翻译：已配置 DeepSeek Key 时用 DeepSeek，否则用本地神经整句翻译（英文/日文 → 中文）"
-        )
-        self.mode_switch.button("neural").setToolTip(
-            "本地神经翻译：离线整句翻译，使用随包 OPUS-MT 模型，原文不上传"
-        )
-        self.mode_switch.button("deepseek").setToolTip("强制使用 DeepSeek 整句翻译，需要 API Key")
-        self.mode_switch.changed.connect(self._on_mode_changed)
-        head.addWidget(self.mode_switch)
+        head_hint = QLabel("翻译引擎：菜单「实时翻译 → 翻译引擎」")
+        head_hint.setObjectName("TinyMuted")
+        head.addWidget(head_hint)
         layout.addLayout(head)
 
         self.key_banner = QFrame()
@@ -242,6 +237,7 @@ class OcrWindow(QMainWindow):
 
         layout.addLayout(self._build_page_strip())
         layout.addWidget(self._build_appearance_bar())
+        self.font_dialog = self._build_font_dialog()
 
         body = QHBoxLayout()
         self._body_layout = body
@@ -253,85 +249,222 @@ class OcrWindow(QMainWindow):
         layout.addLayout(body, 1)
         self.toast = Toast(self)
         root.addWidget(content, 1)
+        self._build_menus()
 
-    def _build_page_strip(self) -> QHBoxLayout:
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        label = QLabel("页面")
-        label.setObjectName("SidebarSection")
-        row.addWidget(label)
-        self.page_tabs = QTabBar()
-        self.page_tabs.setObjectName("LivePages")
-        self.page_tabs.setDrawBase(False)
-        self.page_tabs.setExpanding(False)
-        self.page_tabs.setElideMode(Qt.ElideNone)
-        self.page_tabs.setUsesScrollButtons(True)
-        self.page_tabs.setFocusPolicy(Qt.NoFocus)
-        self.page_tabs.setVisible(False)
-        self.page_tabs.currentChanged.connect(self._on_page_tab_changed)
-        row.addWidget(self.page_tabs, 0, Qt.AlignLeft)
-        self.page_empty = QLabel("尚未创建页面 — 框选后，每个选区会成为同一软件里的一个页面")
-        self.page_empty.setObjectName("TinyMuted")
-        row.addWidget(self.page_empty)
-        row.addStretch(1)
-        self.page_hint = QLabel("框架号 = 字幕号 = 页面号")
-        self.page_hint.setObjectName("TinyMuted")
-        row.addWidget(self.page_hint)
-        return row
+    # ------------------------------------------------------------ menus/toolbar
 
-    def _build_appearance_bar(self) -> QFrame:
-        bar = QFrame()
-        bar.setObjectName("AppearanceBar")
-        layout = QHBoxLayout(bar)
-        layout.setContentsMargins(12, 7, 12, 7)
-        layout.setSpacing(7)
-        title = QLabel("外观")
-        title.setObjectName("CardTitle")
-        layout.addWidget(title)
-        layout.addSpacing(6)
+    def _make_action(
+        self,
+        text: str,
+        slot=None,
+        *,
+        shortcut: str | None = None,
+        checkable: bool = False,
+        checked: bool = False,
+        tip: str = "",
+    ) -> QAction:
+        action = QAction(text, self)
+        if shortcut:
+            action.setShortcut(QKeySequence(shortcut))
+        if checkable:
+            action.setCheckable(True)
+            action.setChecked(checked)
+        if tip:
+            action.setToolTip(tip)
+            action.setStatusTip(tip)
+        if slot is not None:
+            if checkable:
+                action.triggered.connect(slot)
+            else:
+                action.triggered.connect(lambda checked=False, fn=slot: fn())
+        return action
 
-        sub_label = QLabel("字幕背景")
-        sub_label.setObjectName("Muted")
-        layout.addWidget(sub_label)
-        self.subtitle_color_btn = button("选择颜色", "secondary", compact=True)
-        self.subtitle_color_btn.setToolTip("用系统颜色选择器设置字幕背景色，可随时恢复默认")
-        self.subtitle_color_btn.clicked.connect(self._choose_subtitle_color)
-        layout.addWidget(self.subtitle_color_btn)
-        self.subtitle_color_swatch = QLabel()
-        self.subtitle_color_swatch.setFixedSize(24, 20)
-        layout.addWidget(self.subtitle_color_swatch)
+    def _build_menus(self) -> None:
+        bar = self.menuBar()
+        bar.setObjectName("MainMenuBar")
 
-        opacity_label = QLabel("不透明度")
-        opacity_label.setObjectName("Muted")
-        layout.addSpacing(4)
-        layout.addWidget(opacity_label)
-        self.subtitle_opacity_slider = QSlider(Qt.Horizontal)
-        self.subtitle_opacity_slider.setRange(25, 100)
-        self.subtitle_opacity_slider.setFixedWidth(105)
-        self.subtitle_opacity_slider.setValue(self._subtitle_bg_opacity())
-        self.subtitle_opacity_slider.setToolTip("30% 更透明，100% 完全不透明；拖动即时生效并保存")
-        self.subtitle_opacity_slider.valueChanged.connect(self._on_subtitle_opacity_changed)
-        layout.addWidget(self.subtitle_opacity_slider)
-        self.subtitle_opacity_value = QLabel(f"{self._subtitle_bg_opacity()}%")
-        self.subtitle_opacity_value.setFixedWidth(36)
-        layout.addWidget(self.subtitle_opacity_value)
+        file_menu = bar.addMenu("文件")
+        self.action_open_image = self._make_action("打开图片…", self._choose_image_file, shortcut="Ctrl+O")
+        self.action_capture = self._make_action("单次截屏", self.start_capture, tip="只识别一次当前选区，不启动持续监听。")
+        self.action_data_dir = self._make_action("打开数据目录", self._open_data_dir)
+        self.action_open_translator = self._make_action(
+            "打开翻译器", lambda: self._open_translator(settings=False)
+        )
+        self.action_quit = self._make_action("退出", self.close, shortcut="Ctrl+Q")
+        file_menu.addAction(self.action_open_image)
+        file_menu.addAction(self.action_capture)
+        file_menu.addSeparator()
+        file_menu.addAction(self.action_data_dir)
+        file_menu.addAction(self.action_open_translator)
+        file_menu.addSeparator()
+        file_menu.addAction(self.action_quit)
 
-        frame_label = QLabel("选区框")
-        frame_label.setObjectName("Muted")
-        layout.addSpacing(6)
-        layout.addWidget(frame_label)
-        self.frame_color_btn = button("选择颜色", "secondary", compact=True)
-        self.frame_color_btn.setToolTip("用系统颜色选择器设置屏幕上翻译选区框架的颜色，所有页面共用")
-        self.frame_color_btn.clicked.connect(self._choose_frame_color)
-        layout.addWidget(self.frame_color_btn)
-        self.frame_color_swatch = QLabel()
-        self.frame_color_swatch.setFixedSize(24, 20)
-        layout.addWidget(self.frame_color_swatch)
-        layout.addStretch(1)
-        hint = QLabel("即时生效 · 自动保存")
-        hint.setObjectName("TinyMuted")
-        layout.addWidget(hint)
-        return bar
+        live_menu = bar.addMenu("实时翻译")
+        self.action_live = self._make_action(
+            "实时选区翻译", self.start_live_capture, tip="框选后持续监听该区域；文字稳定变化时自动重新 OCR 和翻译。"
+        )
+        self.action_multi = self._make_action(
+            "多框翻译", self.start_multi_capture, tip="依次拖出多个区域，按 Enter 同时开始监听和翻译。"
+        )
+        self.action_refresh_page = self._make_action(
+            "刷新当前页面", self._refresh_current_live_page, shortcut="F5"
+        )
+        self.action_stop_all = self._make_action("停止全部页面", self._stop_all_live_pages_from_menu)
+        live_menu.addAction(self.action_live)
+        live_menu.addAction(self.action_multi)
+        live_menu.addSeparator()
+        live_menu.addAction(self.action_refresh_page)
+        live_menu.addAction(self.action_stop_all)
+        live_menu.addSeparator()
+
+        engine_menu = live_menu.addMenu("翻译引擎")
+        self._engine_group = QActionGroup(self)
+        self._engine_group.setExclusive(True)
+        current_mode = normalize_ocr_mode(self.config.get("ocr_mode"))
+        self.engine_actions: dict[str, QAction] = {}
+        for key, label in (("smart", "智能"), ("neural", "本地神经"), ("deepseek", "DeepSeek")):
+            action = self._make_action(
+                label,
+                lambda checked=False, mode=key: self._select_engine_from_menu(mode),
+                checkable=True,
+                checked=key == current_mode,
+            )
+            self._engine_group.addAction(action)
+            self.engine_actions[key] = action
+            engine_menu.addAction(action)
+
+        language_menu = live_menu.addMenu("识别语言")
+        self._language_group = QActionGroup(self)
+        self._language_group.setExclusive(True)
+        current_language = str(self.config.get("ocr_lang") or "auto")
+        self.language_actions: dict[str, QAction] = {}
+        for code in OCR_LANGUAGE_IDS:
+            action = self._make_action(
+                OCR_LANGUAGE_LABELS[code],
+                lambda checked=False, value=code: self._select_language_from_menu(value),
+                checkable=True,
+                checked=code == current_language,
+            )
+            self._language_group.addAction(action)
+            self.language_actions[code] = action
+            language_menu.addAction(action)
+
+        self.action_auto_translate = self._make_action(
+            "识别后自动翻译",
+            self._on_auto_translate_toggled,
+            checkable=True,
+            checked=bool(self.config.get("ocr_auto_translate", True)),
+        )
+        live_menu.addAction(self.action_auto_translate)
+
+        appearance_menu = bar.addMenu("外观")
+        self.action_reset_appearance = self._make_action("恢复默认外观", self._reset_appearance)
+        appearance_menu.addAction(self.action_reset_appearance)
+
+        view_menu = bar.addMenu("视图")
+        self.action_recent = self._make_action("最近取词…", self._open_recent_dialog, shortcut="Ctrl+H")
+        view_menu.addAction(self.action_recent)
+
+        settings_menu = bar.addMenu("设置")
+        self.action_font_dialog = self._make_action("字幕字体…", self._open_font_dialog)
+        self.action_font_larger = self._make_action(
+            "增大字幕字号", lambda: self._change_font_size(2), shortcut="Ctrl+="
+        )
+        self.action_font_smaller = self._make_action(
+            "减小字幕字号", lambda: self._change_font_size(-2), shortcut="Ctrl+-"
+        )
+        self.action_capture_protection = self._make_action(
+            "截图录屏保护",
+            self._on_capture_protection_toggled,
+            checkable=True,
+            checked=bool(self.config.get("capture_protection", True)),
+            tip="开启时 OCR 主窗口和选区框架不出现在支持的截图/录屏中。",
+        )
+        self.action_translator_settings = self._make_action(
+            "翻译器设置…", lambda: self._open_translator(settings=True)
+        )
+        settings_menu.addAction(self.action_font_dialog)
+        settings_menu.addAction(self.action_font_larger)
+        settings_menu.addAction(self.action_font_smaller)
+        settings_menu.addSeparator()
+        settings_menu.addAction(self.action_capture_protection)
+        settings_menu.addAction(self.action_translator_settings)
+
+        help_menu = bar.addMenu("帮助")
+        self.action_shortcuts = self._make_action("快捷键说明", self._show_shortcuts_help)
+        self.action_about = self._make_action("关于译镜", self._show_about)
+        help_menu.addAction(self.action_shortcuts)
+        help_menu.addAction(self.action_about)
+
+    def _ocr_mode(self) -> str:
+        """Current engine key; the menu's engine actions are the only switch."""
+        return normalize_ocr_mode(self.config.get("ocr_mode"))
+
+    def _select_engine_from_menu(self, mode: str) -> None:
+        self._on_mode_changed(mode)
+
+    def _select_language_from_menu(self, code: str) -> None:
+        code = str(code or "auto")
+        if self._ocr_busy:
+            # Revert the check mark and combo while a recognition is running.
+            current = str(self.config.get("ocr_lang") or "auto")
+            action = self.language_actions.get(current)
+            if action is not None:
+                action.setChecked(True)
+            if hasattr(self, "lang_combo"):
+                index = self.lang_combo.findData(current)
+                if index >= 0:
+                    self.lang_combo.blockSignals(True)
+                    self.lang_combo.setCurrentIndex(index)
+                    self.lang_combo.blockSignals(False)
+            return
+        if hasattr(self, "lang_combo"):
+            index = self.lang_combo.findData(code)
+            if index >= 0 and self.lang_combo.currentIndex() != index:
+                self.lang_combo.blockSignals(True)
+                self.lang_combo.setCurrentIndex(index)
+                self.lang_combo.blockSignals(False)
+        self._apply_ocr_language(code)
+
+    def _refresh_current_live_page(self) -> None:
+        session = self._active_live_session()
+        if session is None:
+            self.toast.show_message("当前没有正在监听的页面")
+            return
+        session.force_refresh()
+
+    def _stop_all_live_pages_from_menu(self) -> None:
+        if not self._live_sessions:
+            self.toast.show_message("当前没有正在监听的页面")
+            return
+        self._stop_all_live_sessions(restore_focus=True)
+        self.toast.show_message("已停止全部实时页面")
+
+    def _open_data_dir(self) -> None:
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(ensure_home())))
+
+    def _show_shortcuts_help(self) -> None:
+        QMessageBox.information(
+            self,
+            "快捷键说明",
+            "Ctrl + Shift + A（窗口内也可用 Ctrl + Shift + Q）：开始实时选区框选\n"
+            "多框选区浮层：依次拖动多个矩形后按 Enter 确认，Esc 或右键取消\n"
+            "F5：刷新当前实时页面\n"
+            "Ctrl + Enter：翻译单次截屏/图片识别后的文字\n"
+            "Ctrl + H：打开最近取词\n"
+            "Ctrl + O：打开图片\n"
+            "Ctrl + = / Ctrl + -：增大 / 减小字幕字号（也可在菜单「设置 → 字幕字体…」中调整字体型号、字号和颜色）\n"
+            "字幕窗：拖动顶部移动；拖动边缘或四角调整大小；拖动后位置与大小不再被自动摆放覆盖",
+        )
+
+    def _show_about(self) -> None:
+        QMessageBox.about(
+            self,
+            "关于译镜 LexiLens",
+            f"<b>译镜 LexiLens</b> {__version__}<br>"
+            "本地优先的桌面翻译与实时选区 OCR 工具。<br>"
+            "本地神经整句翻译（OPUS-MT）+ 本地词典 + 可选 DeepSeek。",
+        )
 
     def _build_sidebar(self) -> QWidget:
         sidebar = QWidget()
@@ -416,29 +549,176 @@ class OcrWindow(QMainWindow):
         self._update_capture_protection_text()
         self.capture_protection_btn.toggled.connect(self._on_capture_protection_toggled)
         layout.addWidget(self.capture_protection_btn)
-        layout.addSpacing(8)
+        layout.addStretch(1)
 
-        recent_row = QHBoxLayout()
-        recent_label = QLabel("最近取词")
-        recent_label.setObjectName("SidebarSection")
-        recent_row.addWidget(recent_label)
-        recent_row.addStretch(1)
-        layout.addLayout(recent_row)
-        self.recent_list = QListWidget()
-        self.recent_list.setMinimumHeight(95)
-        self.recent_list.setWordWrap(True)
-        self.recent_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.recent_list.itemClicked.connect(self._on_recent_clicked)
-        layout.addWidget(self.recent_list, 1)
-        layout.addSpacing(3)
-        translator_button = button("打开翻译器", "secondary")
-        translator_button.clicked.connect(lambda: self._open_translator(settings=False))
-        layout.addWidget(translator_button)
+        # Removed per request: the block between "截图录屏保护" and this
+        # bottom status label (recent lookups list and open-translator button).
         footer = QLabel("实时监听 · 本地 OCR 离线\nDeepSeek Key 在翻译器中设置")
         footer.setObjectName("NavFooter")
         footer.setAlignment(Qt.AlignCenter)
         layout.addWidget(footer)
         return sidebar
+
+    def _build_page_strip(self) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        label = QLabel("页面")
+        label.setObjectName("SidebarSection")
+        row.addWidget(label)
+        self.page_tabs = QTabBar()
+        self.page_tabs.setObjectName("LivePages")
+        self.page_tabs.setDrawBase(False)
+        self.page_tabs.setExpanding(False)
+        self.page_tabs.setElideMode(Qt.ElideNone)
+        self.page_tabs.setUsesScrollButtons(True)
+        self.page_tabs.setFocusPolicy(Qt.NoFocus)
+        self.page_tabs.setVisible(False)
+        self.page_tabs.currentChanged.connect(self._on_page_tab_changed)
+        row.addWidget(self.page_tabs, 0, Qt.AlignLeft)
+        self.page_empty = QLabel("尚未创建页面 — 框选后，每个选区会成为同一软件里的一个页面")
+        self.page_empty.setObjectName("TinyMuted")
+        row.addWidget(self.page_empty)
+        row.addStretch(1)
+        self.page_hint = QLabel("框架号 = 字幕号 = 页面号")
+        self.page_hint.setObjectName("TinyMuted")
+        row.addWidget(self.page_hint)
+        return row
+
+    def _build_appearance_bar(self) -> QFrame:
+        bar = QFrame()
+        bar.setObjectName("AppearanceBar")
+        layout = QHBoxLayout(bar)
+        layout.setContentsMargins(12, 7, 12, 7)
+        layout.setSpacing(7)
+        title = QLabel("外观")
+        title.setObjectName("CardTitle")
+        layout.addWidget(title)
+        layout.addSpacing(6)
+
+        sub_label = QLabel("字幕背景")
+        sub_label.setObjectName("Muted")
+        layout.addWidget(sub_label)
+        self.subtitle_color_btn = button("选择颜色", "secondary", compact=True)
+        self.subtitle_color_btn.setToolTip("用系统颜色选择器设置字幕背景色，可随时恢复默认")
+        self.subtitle_color_btn.clicked.connect(self._choose_subtitle_color)
+        layout.addWidget(self.subtitle_color_btn)
+        self.subtitle_color_swatch = QLabel()
+        self.subtitle_color_swatch.setFixedSize(24, 20)
+        layout.addWidget(self.subtitle_color_swatch)
+
+        opacity_label = QLabel("不透明度")
+        opacity_label.setObjectName("Muted")
+        layout.addSpacing(4)
+        layout.addWidget(opacity_label)
+        self.subtitle_opacity_slider = QSlider(Qt.Horizontal)
+        self.subtitle_opacity_slider.setRange(25, 100)
+        self.subtitle_opacity_slider.setFixedWidth(105)
+        self.subtitle_opacity_slider.setValue(self._subtitle_bg_opacity())
+        self.subtitle_opacity_slider.setToolTip("25% 更透明，100% 完全不透明；拖动即时生效并保存")
+        self.subtitle_opacity_slider.valueChanged.connect(self._on_subtitle_opacity_changed)
+        layout.addWidget(self.subtitle_opacity_slider)
+        self.subtitle_opacity_value = QLabel(f"{self._subtitle_bg_opacity()}%")
+        self.subtitle_opacity_value.setFixedWidth(36)
+        layout.addWidget(self.subtitle_opacity_value)
+
+        frame_label = QLabel("选区框")
+        frame_label.setObjectName("Muted")
+        layout.addSpacing(6)
+        layout.addWidget(frame_label)
+        self.frame_color_btn = button("选择颜色", "secondary", compact=True)
+        self.frame_color_btn.setToolTip("用系统颜色选择器设置屏幕上翻译选区框架的颜色，所有页面共用")
+        self.frame_color_btn.clicked.connect(self._choose_frame_color)
+        layout.addWidget(self.frame_color_btn)
+        self.frame_color_swatch = QLabel()
+        self.frame_color_swatch.setFixedSize(24, 20)
+        layout.addWidget(self.frame_color_swatch)
+        layout.addStretch(1)
+        hint = QLabel("即时生效 · 自动保存")
+        hint.setObjectName("TinyMuted")
+        layout.addWidget(hint)
+        return bar
+
+    def _build_font_dialog(self) -> QDialog:
+        """Font family / size / colour controls, opened from Settings → 字幕字体…."""
+        dialog = QDialog(self)
+        dialog.setObjectName("SubtitleFontDialog")
+        dialog.setWindowTitle("译镜 · 字幕字体设置")
+        dialog.setModal(False)
+        dialog.resize(470, 250)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(11)
+        title = QLabel("字幕字体设置")
+        title.setObjectName("SectionTitle")
+        layout.addWidget(title)
+        hint = QLabel("设置字幕的字体型号、字号和字体颜色；修改会立即应用到所有字幕页并自动保存。")
+        hint.setObjectName("Muted")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+        font_row = QHBoxLayout()
+        font_row.setSpacing(8)
+        font_label = QLabel("字体型号")
+        font_label.setObjectName("Muted")
+        font_label.setFixedWidth(64)
+        font_row.addWidget(font_label)
+        self.subtitle_font_combo = QFontComboBox()
+        self.subtitle_font_combo.setMinimumWidth(220)
+        self.subtitle_font_combo.setToolTip("选择字幕的字体型号（字体家族），所有页面实时生效")
+        self.subtitle_font_combo.currentFontChanged.connect(self._on_subtitle_font_family_changed)
+        font_row.addWidget(self.subtitle_font_combo, 1)
+        layout.addLayout(font_row)
+
+        size_row = QHBoxLayout()
+        size_row.setSpacing(8)
+        size_label = QLabel("字号")
+        size_label.setObjectName("Muted")
+        size_label.setFixedWidth(64)
+        size_row.addWidget(size_label)
+        self.subtitle_font_size_spin = QSpinBox()
+        self.subtitle_font_size_spin.setRange(12, 72)
+        self.subtitle_font_size_spin.setSuffix(" px")
+        self.subtitle_font_size_spin.setFixedWidth(96)
+        self.subtitle_font_size_spin.setToolTip("设置字幕字号（12–72 像素），所有页面实时生效")
+        self.subtitle_font_size_spin.valueChanged.connect(self._on_subtitle_font_size_changed)
+        size_row.addWidget(self.subtitle_font_size_spin)
+        size_row.addStretch(1)
+        layout.addLayout(size_row)
+
+        color_row = QHBoxLayout()
+        color_row.setSpacing(8)
+        text_color_label = QLabel("字体颜色")
+        text_color_label.setObjectName("Muted")
+        text_color_label.setFixedWidth(64)
+        color_row.addWidget(text_color_label)
+        self.subtitle_font_color_btn = button("选择颜色", "secondary", compact=True)
+        self.subtitle_font_color_btn.setToolTip("选择字幕文字颜色；留空或点「自动」可恢复随背景自动调整的对比色")
+        self.subtitle_font_color_btn.clicked.connect(self._choose_subtitle_font_color)
+        color_row.addWidget(self.subtitle_font_color_btn)
+        self.subtitle_font_color_swatch = QLabel()
+        self.subtitle_font_color_swatch.setFixedSize(24, 20)
+        color_row.addWidget(self.subtitle_font_color_swatch)
+        self.subtitle_font_auto_btn = button("自动", "ghost", compact=True)
+        self.subtitle_font_auto_btn.setToolTip("恢复随背景自动调整的字幕文字颜色")
+        self.subtitle_font_auto_btn.clicked.connect(self._clear_subtitle_font_color)
+        color_row.addWidget(self.subtitle_font_auto_btn)
+        color_row.addStretch(1)
+        layout.addLayout(color_row)
+
+        layout.addStretch(1)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        close_button = button("关闭", "primary", compact=True)
+        close_button.clicked.connect(dialog.close)
+        buttons.addWidget(close_button)
+        layout.addLayout(buttons)
+        return dialog
+
+    def _open_font_dialog(self) -> None:
+        self._apply_appearance_settings()
+        self.font_dialog.show()
+        self.font_dialog.raise_()
+        self.font_dialog.activateWindow()
 
     def _build_left_card(self) -> QWidget:
         card = Card()
@@ -459,7 +739,7 @@ class OcrWindow(QMainWindow):
         top.addWidget(self.recapture_btn)
         layout.addLayout(top)
 
-        self.preview_label = QLabel("还没有页面\n\n点击「实时选区翻译」或「多框翻译」\n每个选区会成为同一软件里的一个页面")
+        self.preview_label = QLabel("还没有页面\n\n点击左侧「实时选区翻译」或「多框翻译」\n每个选区会成为同一软件里的一个页面")
         self.preview_label.setObjectName("previewLabel")
         self.preview_label.setAlignment(Qt.AlignCenter)
         self.preview_label.setWordWrap(True)
@@ -672,12 +952,35 @@ class OcrWindow(QMainWindow):
         color = QColor(str(self.config.get("frame_color") or "#F08A6C"))
         return color if color.isValid() else QColor("#F08A6C")
 
+    def _subtitle_font_size(self) -> int:
+        try:
+            value = int(self.config.get("subtitle_font_size") or 26)
+        except (TypeError, ValueError):
+            value = 26
+        return max(12, min(72, value))
+
+    def _subtitle_font_family_raw(self) -> str:
+        return str(self.config.get("subtitle_font_family") or "").strip()
+
+    def _subtitle_font_color_raw(self) -> str:
+        return str(self.config.get("subtitle_font_color") or "").strip()
+
+    def _subtitle_font_color(self) -> QColor | None:
+        raw = self._subtitle_font_color_raw()
+        if not raw:
+            return None
+        color = QColor(raw)
+        return color if color.isValid() else None
+
+    def _auto_subtitle_text_color(self) -> QColor:
+        return QColor("#102D34") if _luminance(self._subtitle_bg_color()) > 0.55 else QColor("#FFF8EC")
+
     @staticmethod
-    def _paint_swatch(label: QLabel, color: QColor) -> None:
+    def _paint_swatch(label: QLabel, color: QColor, tooltip: str | None = None) -> None:
         label.setStyleSheet(
             f"background:{color.name()}; border:1px solid #BEB8AC; border-radius:5px;"
         )
-        label.setToolTip(color.name().upper())
+        label.setToolTip(tooltip if tooltip is not None else color.name().upper())
 
     def _apply_appearance_settings(self) -> None:
         if not hasattr(self, "subtitle_color_swatch"):
@@ -697,9 +1000,33 @@ class OcrWindow(QMainWindow):
         self.frame_color_btn.setToolTip(
             f"选择翻译选区框架的颜色（当前 {frame.name().upper()}）；支持任意颜色，所有页面共用"
         )
+
+        font_size = self._subtitle_font_size()
+        font_family = self._subtitle_font_family_raw()
+        font_color_raw = self._subtitle_font_color_raw()
+        custom_color = self._subtitle_font_color()
+        text_color = custom_color or self._auto_subtitle_text_color()
+        self.subtitle_font_combo.blockSignals(True)
+        self.subtitle_font_combo.setCurrentFont(QFont(font_family or "Microsoft YaHei UI"))
+        self.subtitle_font_combo.blockSignals(False)
+        self.subtitle_font_size_spin.blockSignals(True)
+        self.subtitle_font_size_spin.setValue(font_size)
+        self.subtitle_font_size_spin.blockSignals(False)
+        self._paint_swatch(
+            self.subtitle_font_color_swatch,
+            text_color,
+            text_color.name().upper() if custom_color is not None else f"自动（{text_color.name().upper()}）",
+        )
+        if custom_color is not None:
+            self.subtitle_font_color_btn.setToolTip(f"选择字幕文字颜色（当前 {custom_color.name().upper()}）")
+        else:
+            self.subtitle_font_color_btn.setToolTip("选择字幕文字颜色；当前为随背景自动调整的对比色")
+        self.subtitle_font_auto_btn.setEnabled(custom_color is not None)
+
         for session in getattr(self, "_live_sessions", []):
             if session.panel is not None:
                 session.panel.set_background(bg, opacity)
+                session.panel.set_font(size=font_size, color=font_color_raw, family=font_family)
             if session.frame is not None:
                 session.frame.set_color(frame)
 
@@ -728,6 +1055,56 @@ class OcrWindow(QMainWindow):
         self._apply_appearance_settings()
         self.toast.show_message(f"选区框颜色已更新为 {color.name().upper()}")
 
+    def _on_subtitle_font_size_changed(self, value: int) -> None:
+        value = max(12, min(72, int(value)))
+        if value == self._subtitle_font_size():
+            return
+        self.config.set("subtitle_font_size", value)
+        self._apply_appearance_settings()
+        self.toast.show_message(f"字幕字号：{value} px")
+
+    def _on_subtitle_font_family_changed(self, font: QFont) -> None:
+        family = font.family().strip()
+        if family == self._subtitle_font_family_raw():
+            return
+        self.config.set("subtitle_font_family", family)
+        self._apply_appearance_settings()
+        self.toast.show_message(f"字幕字体已切换为 {family}")
+
+    def _choose_subtitle_font_color(self) -> None:
+        current = self._subtitle_font_color() or self._auto_subtitle_text_color()
+        color = QColorDialog.getColor(current, self, "选择字幕字体颜色")
+        if not color.isValid():
+            return
+        self.config.set("subtitle_font_color", color.name())
+        self._apply_appearance_settings()
+        self.toast.show_message(f"字幕字体颜色已更新为 {color.name().upper()}")
+
+    def _clear_subtitle_font_color(self) -> None:
+        if not self._subtitle_font_color_raw():
+            return
+        self.config.set("subtitle_font_color", "")
+        self._apply_appearance_settings()
+        self.toast.show_message("字幕字体颜色已恢复为自动对比色")
+
+    def _change_font_size(self, delta: int) -> None:
+        value = max(12, min(72, self._subtitle_font_size() + int(delta)))
+        if value == self._subtitle_font_size():
+            return
+        self.config.set("subtitle_font_size", value)
+        self._apply_appearance_settings()
+        self.toast.show_message(f"字幕字号：{value} px")
+
+    def _reset_appearance(self) -> None:
+        keys = (
+            "subtitle_bg_color", "subtitle_bg_opacity",
+            "subtitle_font_size", "subtitle_font_color", "subtitle_font_family",
+            "frame_color",
+        )
+        self.config.update({key: DEFAULT_CONFIG[key] for key in keys})
+        self._apply_appearance_settings()
+        self.toast.show_message("字幕与选区框外观已恢复默认")
+
     # ------------------------------------------------------- capture protection
 
     def _capture_protection_enabled(self) -> bool:
@@ -746,15 +1123,22 @@ class OcrWindow(QMainWindow):
                 session.frame.set_capture_protection(enabled)
 
     def _on_capture_protection_toggled(self, checked: bool) -> None:
+        checked = bool(checked)
+        if hasattr(self, "capture_protection_btn") and self.capture_protection_btn.isChecked() != checked:
+            self.capture_protection_btn.blockSignals(True)
+            self.capture_protection_btn.setChecked(checked)
+            self.capture_protection_btn.blockSignals(False)
         self._update_capture_protection_text()
-        self.config.set("capture_protection", bool(checked))
+        self.config.set("capture_protection", checked)
         self._apply_capture_protection()
+        if hasattr(self, "action_capture_protection"):
+            self.action_capture_protection.setChecked(checked)
         if checked:
             self.toast.show_message("截图录屏保护已开启：OCR 主窗口和选区框架将从受支持的截图/录屏中隐藏")
         else:
             self.toast.show_message("截图录屏保护已关闭：现在可以截图或录屏捕获译镜；请尽量让字幕/框架避开选区")
 
-    # ------------------------------------------------------------- sidebar ops
+    # ------------------------------------------------------------- sidebar/menu ops
 
     def _update_auto_button_text(self) -> None:
         self.auto_button.setText(
@@ -762,24 +1146,43 @@ class OcrWindow(QMainWindow):
         )
 
     def _on_auto_translate_toggled(self, checked: bool) -> None:
+        checked = bool(checked)
+        if hasattr(self, "auto_button") and self.auto_button.isChecked() != checked:
+            self.auto_button.blockSignals(True)
+            self.auto_button.setChecked(checked)
+            self.auto_button.blockSignals(False)
         self._update_auto_button_text()
-        self.config.set("ocr_auto_translate", bool(checked))
+        self.config.set("ocr_auto_translate", checked)
+        if hasattr(self, "action_auto_translate"):
+            self.action_auto_translate.setChecked(checked)
         self.toast.show_message("识别完成后会自动翻译" if checked else "识别后需要手动点击「翻译」")
 
-    def _on_ocr_language_changed(self, _index: int) -> None:
-        if self._ocr_busy:
-            return
-        code = self.lang_combo.currentData() or "auto"
+    def _apply_ocr_language(self, code: str) -> None:
+        code = str(code or "auto")
         self.config.set("ocr_lang", code)
         self.recognizer = OcrRecognizer(code)
+        if hasattr(self, "language_actions"):
+            action = self.language_actions.get(code)
+            if action is not None:
+                action.setChecked(True)
         suffix = "新添加的页面会使用这个语言，已有页面保持不变。" if self._live_sessions else "下次识别/框选时生效。"
         self.ocr_status.setText(
             f"OCR 语言已切换到「{OCR_LANGUAGE_LABELS.get(code, code)}」。{suffix}"
         )
 
+    def _on_ocr_language_changed(self, _index: int) -> None:
+        if self._ocr_busy:
+            return
+        code = self.lang_combo.currentData() or "auto"
+        self._apply_ocr_language(code)
+
     def _on_mode_changed(self, mode: str) -> None:
         if mode != self.config.get("ocr_mode"):
             self.config.set("ocr_mode", mode)
+        if hasattr(self, "engine_actions"):
+            action = self.engine_actions.get(mode)
+            if action is not None:
+                action.setChecked(True)
         self._refresh_key_banner()
         # Existing subtitles keep the engine they were created with; the new
         # mode applies to selections added from now on.
@@ -793,7 +1196,7 @@ class OcrWindow(QMainWindow):
     def _refresh_key_banner(self) -> None:
         if not hasattr(self, "key_banner"):
             return
-        needs = self.mode_switch.value() == "deepseek" and not self.config.has_api_key()
+        needs = self._ocr_mode() == "deepseek" and not self.config.has_api_key()
         self.key_banner.setVisible(needs)
 
     def _update_hotkey_hint(self, registered: bool, *, attempted: bool = True) -> None:
@@ -1079,7 +1482,7 @@ class OcrWindow(QMainWindow):
             len(self._live_sessions) + 1,
             dict(metadata),
             initial_image,
-            self.mode_switch.value(),
+            self._ocr_mode(),
             self._source_for_translation(),
             self.recognizer,
         )
@@ -1121,7 +1524,13 @@ class OcrWindow(QMainWindow):
         if target is None:
             return
         panel = target.panel
-        if panel is None or not target.active or not panel.isVisible() or panel.pinned:
+        if (
+            panel is None
+            or not target.active
+            or not panel.isVisible()
+            or panel.pinned
+            or getattr(panel, "user_resized", False)
+        ):
             return
         # Never fight the user's own subtitle placement after they drag it.
         if panel.user_moved:
@@ -1375,7 +1784,7 @@ class OcrWindow(QMainWindow):
             source_text=result.text,
             translated_text="",
             source_lang=self._source_for_translation(),
-            mode=self.mode_switch.value(),
+            mode=self._ocr_mode(),
             origin="ocr",
             capture_path=self._capture_path,
         )
@@ -1401,8 +1810,7 @@ class OcrWindow(QMainWindow):
     def _update_busy_ui(self) -> None:
         busy = self._ocr_busy or self._translate_busy
         live_running = bool(self._live_sessions)
-        # Live/multi selection stay enabled while subtitles run so more
-        # regions can be added at any time.
+        # Restored 1.4.0 sidebar controls plus their menu-action counterparts.
         self.live_btn.setEnabled(not busy)
         self.live_btn.setText("添加页面" if live_running else "实时选区翻译")
         self.multi_btn.setEnabled(not busy)
@@ -1413,9 +1821,23 @@ class OcrWindow(QMainWindow):
         self.recapture_btn.setEnabled(not busy and not live_running)
         self.translate_btn.setEnabled(not busy and not live_running)
         self.translate_btn.setText("翻译中…" if self._translate_busy else "翻译")
-        self.mode_switch.setEnabled(not busy)
         self.lang_combo.setEnabled(not busy)
         self.auto_button.setEnabled(not busy)
+        if hasattr(self, "action_live"):
+            self.action_live.setText("添加页面" if live_running else "实时选区翻译")
+            self.action_multi.setText("添加多框" if live_running else "多框翻译")
+            self.action_live.setEnabled(not busy)
+            self.action_multi.setEnabled(not busy)
+            self.action_capture.setText("处理中…" if busy else "单次截屏")
+            self.action_capture.setEnabled(not busy and not live_running)
+            self.action_open_image.setEnabled(not busy and not live_running)
+            self.action_refresh_page.setEnabled(live_running and not busy)
+            self.action_stop_all.setEnabled(live_running)
+            for action in getattr(self, "engine_actions", {}).values():
+                action.setEnabled(not busy)
+            for action in getattr(self, "language_actions", {}).values():
+                action.setEnabled(not busy)
+            self.action_auto_translate.setEnabled(not busy)
         if busy:
             QApplication.setOverrideCursor(Qt.WaitCursor)
         else:
@@ -1443,7 +1865,7 @@ class OcrWindow(QMainWindow):
             self.toast.show_message("请先框选并识别文字")
             self.ocr_edit.setFocus()
             return
-        mode = self.mode_switch.value()
+        mode = self._ocr_mode()
         if mode == "deepseek" and not self.config.has_api_key():
             self._show_translation_error(
                 "尚未配置 DeepSeek API Key。请打开翻译器，在「设置」中填写并保存，然后回到这里重试；也可以切换到智能翻译或本地神经。",
@@ -1537,7 +1959,7 @@ class OcrWindow(QMainWindow):
                 "deepseek" if result.mode == "deepseek" else "neutral",
             )
         else:
-            mode = self.mode_switch.value()
+            mode = self._ocr_mode()
             if mode == "deepseek":
                 self._set_badge(self.translation_badge, "DeepSeek", "deepseek")
             elif mode == "neural":
@@ -1562,32 +1984,37 @@ class OcrWindow(QMainWindow):
 
     # -------------------------------------------------------------- recent list
 
-    def _refresh_history_list(self) -> None:
-        if not hasattr(self, "recent_list"):
-            return
-        self.recent_list.clear()
-        items = [item for item in self.history.items() if item.origin == "ocr"]
-        if not items:
-            placeholder = QListWidgetItem("暂时没有截屏记录\n框选一段文字试试看")
-            placeholder.setFlags(Qt.NoItemFlags)
-            self.recent_list.addItem(placeholder)
-            return
-        for item in items[:16]:
-            preview = item.source_preview.replace("\n", " ")[:26]
-            status = item.translated_text.strip() and "已翻译" or "未翻译"
-            row = QListWidgetItem(f"{preview}\n{item.display_time()}  ·  {status}")
-            row.setData(Qt.UserRole, item.id)
-            row.setSizeHint(QSize(180, 54))
-            row.setToolTip(item.source_text[:300])
-            self.recent_list.addItem(row)
+    def _recent_items(self) -> list[HistoryItem]:
+        return [item for item in self.history.items() if item.origin == "ocr"]
 
-    def _on_recent_clicked(self, current: QListWidgetItem) -> None:
+    def _refresh_history_list(self) -> None:
+        # The recent-lookup list no longer lives in the sidebar; update the
+        # standalone dialog when it has been opened.
+        dialog = getattr(self, "recent_dialog", None)
+        if dialog is not None:
+            dialog.set_items(self._recent_items())
+
+    def _open_recent_dialog(self) -> None:
+        if self.recent_dialog is None:
+            dialog = RecentLookupsDialog(self)
+            dialog.itemChosen.connect(self._load_recent_record)
+            self.recent_dialog = dialog
+        self.recent_dialog.set_items(self._recent_items())
+        self.recent_dialog.show()
+        self.recent_dialog.raise_()
+        self.recent_dialog.activateWindow()
+
+    def _on_recent_clicked(self, current) -> None:
+        item_id = current.data(Qt.UserRole)
+        if item_id:
+            self._load_recent_record(str(item_id))
+
+    def _load_recent_record(self, item_id: str) -> None:
         if self._live_sessions:
             self.toast.show_message("实时页面仍在监听；请先停止全部字幕页，再载入历史记录")
             return
         if self._ocr_busy or self._translate_busy:
             return
-        item_id = current.data(Qt.UserRole)
         record = next((item for item in self.history.items() if item.id == item_id), None)
         if record is None:
             return
@@ -1641,6 +2068,11 @@ class OcrWindow(QMainWindow):
             self.translation_notes.setText(f"历史记录 · {record.display_time()}")
         # Changing the mode switch to the record's mode would not trigger an API
         # call; only the badge reflects how it was originally translated.
+        if self.recent_dialog is not None and self.recent_dialog.isVisible():
+            self.recent_dialog.hide()
+        self.show()
+        self.raise_()
+        self.activateWindow()
 
     def _clear_preview(self, message: str) -> None:
         self._preview_pixmap = None
@@ -1689,7 +2121,7 @@ class OcrWindow(QMainWindow):
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
-        if hasattr(self, "capture_protection_btn"):
+        if hasattr(self, "action_capture_protection"):
             self._apply_capture_protection()
         if not self._hotkey_attempted and QGuiApplication.platformName() == "windows":
             self._hotkey_attempted = True
@@ -1719,21 +2151,52 @@ class OcrWindow(QMainWindow):
         self._refresh_key_banner()
         self._refresh_history_list()
         self._apply_appearance_settings()
-        if hasattr(self, "capture_protection_btn"):
+        if hasattr(self, "action_capture_protection"):
             enabled = self._capture_protection_enabled()
-            if self.capture_protection_btn.isChecked() != enabled:
-                self.capture_protection_btn.blockSignals(True)
-                self.capture_protection_btn.setChecked(enabled)
-                self.capture_protection_btn.blockSignals(False)
+            if self.action_capture_protection.isChecked() != enabled:
+                self.action_capture_protection.blockSignals(True)
+                self.action_capture_protection.setChecked(enabled)
+                self.action_capture_protection.blockSignals(False)
+            if hasattr(self, "capture_protection_btn"):
+                if self.capture_protection_btn.isChecked() != enabled:
+                    self.capture_protection_btn.blockSignals(True)
+                    self.capture_protection_btn.setChecked(enabled)
+                    self.capture_protection_btn.blockSignals(False)
                 self._update_capture_protection_text()
             self._apply_capture_protection()
+        if hasattr(self, "engine_actions"):
+            mode_action = self.engine_actions.get(self._ocr_mode())
+            if mode_action is not None:
+                mode_action.setChecked(True)
+        if hasattr(self, "language_actions"):
+            code = str(self.config.get("ocr_lang") or "auto")
+            language_action = self.language_actions.get(code)
+            if language_action is not None:
+                language_action.setChecked(True)
+            if hasattr(self, "lang_combo") and not self._ocr_busy:
+                index = self.lang_combo.findData(code)
+                if index >= 0 and self.lang_combo.currentIndex() != index:
+                    self.lang_combo.blockSignals(True)
+                    self.lang_combo.setCurrentIndex(index)
+                    self.lang_combo.blockSignals(False)
+                    self._apply_ocr_language(code)
+        if hasattr(self, "action_auto_translate"):
+            auto_enabled = bool(self.config.get("ocr_auto_translate", True))
+            if self.action_auto_translate.isChecked() != auto_enabled:
+                self.action_auto_translate.setChecked(auto_enabled)
+            if hasattr(self, "auto_button"):
+                if self.auto_button.isChecked() != auto_enabled:
+                    self.auto_button.blockSignals(True)
+                    self.auto_button.setChecked(auto_enabled)
+                    self.auto_button.blockSignals(False)
+                self._update_auto_button_text()
         if (
             self._current_result is None
             and not self._ocr_busy
             and not self._translate_busy
             and not self._live_sessions
         ):
-            if self.mode_switch.value() == "deepseek" and not self.config.has_api_key():
+            if self._ocr_mode() == "deepseek" and not self.config.has_api_key():
                 self.translation_notes.setText("DeepSeek 的 API Key 可在翻译器的「设置」中配置。")
             else:
                 self.translation_notes.setText("翻译会使用与翻译器相同的智能翻译/本地神经/DeepSeek 设置。")
@@ -1802,5 +2265,13 @@ class OcrWindow(QMainWindow):
             if app is not None:
                 app.removeNativeEventFilter(self._hotkey_filter)
             self._hotkey_filter = None
+        if self.recent_dialog is not None:
+            self.recent_dialog.close()
+            self.recent_dialog.deleteLater()
+            self.recent_dialog = None
+        if getattr(self, "font_dialog", None) is not None:
+            self.font_dialog.close()
+            self.font_dialog.deleteLater()
+            self.font_dialog = None
         self._save_geometry()
         event.accept()

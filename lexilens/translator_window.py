@@ -4,10 +4,10 @@ import re
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QEvent, QTimer, QUrl, Qt
-from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
-    QMainWindow, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy,
+    QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy,
     QStackedWidget, QTextBrowser, QTextEdit, QVBoxLayout, QWidget,
 )
 
@@ -87,6 +87,136 @@ class TranslatorWindow(QMainWindow):
         root.addWidget(content, 1)
         self.toast = Toast(self)
         self._nav_buttons[PAGE_TRANSLATE].setChecked(True)
+        self._build_menus()
+
+    # ------------------------------------------------------------ menus
+
+    def _make_action(
+        self,
+        text: str,
+        slot=None,
+        *,
+        shortcut: str | None = None,
+        checkable: bool = False,
+        checked: bool = False,
+        tip: str = "",
+    ) -> QAction:
+        action = QAction(text, self)
+        if shortcut:
+            action.setShortcut(QKeySequence(shortcut))
+        if checkable:
+            action.setCheckable(True)
+            action.setChecked(checked)
+        if tip:
+            action.setToolTip(tip)
+            action.setStatusTip(tip)
+        if slot is not None:
+            if checkable:
+                action.triggered.connect(slot)
+            else:
+                action.triggered.connect(lambda checked=False, fn=slot: fn())
+        return action
+
+    def _build_menus(self) -> None:
+        bar = self.menuBar()
+        bar.setObjectName("MainMenuBar")
+
+        file_menu = bar.addMenu("文件")
+        self.action_open_data_dir = self._make_action("打开数据目录", self._open_data_dir)
+        self.action_quit = self._make_action("退出", self.close, shortcut="Ctrl+Q")
+        file_menu.addAction(self.action_open_data_dir)
+        file_menu.addSeparator()
+        file_menu.addAction(self.action_quit)
+
+        edit_menu = bar.addMenu("编辑")
+        self.action_clear_input = self._make_action("清空原文", self._clear_input)
+        self.action_copy_result = self._make_action("复制译文", self._copy_result, shortcut="Ctrl+Shift+C")
+        self.action_copy_result.setEnabled(False)
+        edit_menu.addAction(self.action_clear_input)
+        edit_menu.addAction(self.action_copy_result)
+
+        translate_menu = bar.addMenu("翻译")
+        self.action_translate = self._make_action(
+            "开始翻译", self._translate_clicked, tip="翻译工作台中的原文；也可在输入框按 Ctrl + Enter。"
+        )
+        translate_menu.addAction(self.action_translate)
+        translate_menu.addSeparator()
+        mode_menu = translate_menu.addMenu("翻译模式")
+        self._mode_group = QActionGroup(self)
+        self._mode_group.setExclusive(True)
+        current_mode = normalize_translate_mode(self.config.get("translate_mode"))
+        self.mode_actions: dict[str, QAction] = {}
+        for key, label in (
+            ("smart", "智能（推荐）"),
+            ("neural", "本地神经"),
+            ("dictionary", "本地词典"),
+            ("deepseek", "DeepSeek"),
+        ):
+            action = self._make_action(
+                label,
+                lambda checked=False, mode=key: self._select_mode_from_menu(mode),
+                checkable=True,
+                checked=key == current_mode,
+            )
+            self._mode_group.addAction(action)
+            self.mode_actions[key] = action
+            mode_menu.addAction(action)
+
+        dictionary_menu = bar.addMenu("词典")
+        self.action_page_dictionaries = self._make_action(
+            "我的词典", lambda: self._go_to_page(PAGE_DICTIONARIES)
+        )
+        self.action_new_dictionary = self._make_action("新建词典…", self._new_dictionary)
+        self.action_import_dictionary = self._make_action("导入词典…", self._import_dictionary)
+        self.action_download_template = self._make_action("下载 CSV 模板", self._download_template)
+        dictionary_menu.addAction(self.action_page_dictionaries)
+        dictionary_menu.addSeparator()
+        dictionary_menu.addAction(self.action_new_dictionary)
+        dictionary_menu.addAction(self.action_import_dictionary)
+        dictionary_menu.addAction(self.action_download_template)
+
+        history_menu = bar.addMenu("记录")
+        self.action_page_history = self._make_action("翻译记录", lambda: self._go_to_page(PAGE_HISTORY))
+        self.action_clear_history = self._make_action("清空翻译记录", self._clear_history)
+        history_menu.addAction(self.action_page_history)
+        history_menu.addSeparator()
+        history_menu.addAction(self.action_clear_history)
+
+        view_menu = bar.addMenu("视图")
+        self.action_page_translate = self._make_action(
+            "翻译工作台", lambda: self._go_to_page(PAGE_TRANSLATE), shortcut="Ctrl+1"
+        )
+        self.action_page_dictionaries.setShortcut(QKeySequence("Ctrl+2"))
+        self.action_page_history.setShortcut(QKeySequence("Ctrl+3"))
+        self.action_page_settings = self._make_action(
+            "设置", lambda: self._go_to_page(PAGE_SETTINGS), shortcut="Ctrl+4"
+        )
+        view_menu.addAction(self.action_page_translate)
+        view_menu.addAction(self.action_page_dictionaries)
+        view_menu.addAction(self.action_page_history)
+        view_menu.addAction(self.action_page_settings)
+
+        settings_menu = bar.addMenu("设置")
+        self.action_settings = self._make_action("打开设置", lambda: self._go_to_page(PAGE_SETTINGS))
+        self.action_test_connection = self._make_action("测试 DeepSeek 连接", self._test_connection)
+        settings_menu.addAction(self.action_settings)
+        settings_menu.addAction(self.action_test_connection)
+
+        help_menu = bar.addMenu("帮助")
+        self.action_about = self._make_action("关于译镜", self._show_about)
+        help_menu.addAction(self.action_about)
+
+    def _select_mode_from_menu(self, mode: str) -> None:
+        self.mode_switch.set_value(mode)
+        self._on_mode_changed(mode)
+
+    def _show_about(self) -> None:
+        QMessageBox.about(
+            self,
+            "关于译镜 LexiLens",
+            f"<b>译镜 LexiLens</b> {__version__}<br>"
+            "本地优先的桌面翻译工作台：OPUS-MT 本地神经整句翻译、本地词典查词与可选 DeepSeek。",
+        )
 
     def _build_sidebar(self) -> QWidget:
         sidebar = QWidget()
@@ -1230,6 +1360,10 @@ class TranslatorWindow(QMainWindow):
     def _on_mode_changed(self, mode: str) -> None:
         if mode != self.config.get("translate_mode"):
             self.config.set("translate_mode", mode)
+        if hasattr(self, "mode_actions"):
+            action = self.mode_actions.get(mode)
+            if action is not None:
+                action.setChecked(True)
         self._refresh_key_banner()
         if mode == "deepseek" and self.mode_switch.value() == "deepseek" and not self.config.has_api_key():
             self.toast.show_message("DeepSeek 尚未配置 API Key，可以在「设置」中填写")
@@ -1283,6 +1417,8 @@ class TranslatorWindow(QMainWindow):
             self.loading_sub.setText("智能翻译：DeepSeek 可用时优先用它，否则使用本地神经模型。")
         self.result_stack.setCurrentIndex(1)
         self.copy_btn.setEnabled(False)
+        if hasattr(self, "action_copy_result"):
+            self.action_copy_result.setEnabled(False)
         self.detail_container.hide()
         self.result_source_badge.setText("处理中")
         self.result_source_badge.setProperty("badge", "neutral")
@@ -1297,6 +1433,9 @@ class TranslatorWindow(QMainWindow):
     def _set_busy(self, busy: bool) -> None:
         self.translate_btn.setEnabled(not busy)
         self.translate_btn.setText("翻译中…" if busy else "翻译  →")
+        if hasattr(self, "action_translate"):
+            self.action_translate.setEnabled(not busy)
+            self.action_translate.setText("翻译中…" if busy else "开始翻译")
         self.source_combo.setEnabled(not busy)
         self.source_edit.setReadOnly(busy)
         self.mode_switch.setEnabled(not busy)
@@ -1318,6 +1457,8 @@ class TranslatorWindow(QMainWindow):
         self.result_text.setPlainText(result.text)
         self.result_stack.setCurrentIndex(2)
         self.copy_btn.setEnabled(True)
+        if hasattr(self, "action_copy_result"):
+            self.action_copy_result.setEnabled(True)
         self._set_badge(self.result_source_badge, f"{result.source_display} → 中文", "neutral")
         if result.mode == "deepseek":
             self._set_badge(self.result_mode_badge, f"DeepSeek · {result.model}", "deepseek")
@@ -1350,6 +1491,8 @@ class TranslatorWindow(QMainWindow):
         self.error_message.setText(message)
         self.error_settings_btn.setVisible(show_settings)
         self.copy_btn.setEnabled(False)
+        if hasattr(self, "action_copy_result"):
+            self.action_copy_result.setEnabled(False)
         self.detail_container.hide()
         self.result_source_badge.setText("未完成")
         self.result_source_badge.setProperty("badge", "error")

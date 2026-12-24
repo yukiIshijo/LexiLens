@@ -3,8 +3,10 @@
 `sankity/opus-mt-ja-en-ct2-int8` is an Apache-2.0 conversion of the official
 Helsinki-NLP/opus-mt-ja-en checkpoint with CTranslate2 4.9.4.  Using this
 artifact avoids downloading the 300 MB PyTorch checkpoint just to convert it
-to the same 77 MB INT8 model.  Japanese->Chinese remains a local two-stage
-pipeline: this ja->en model followed by our en->zh model.
+to the same 77 MB INT8 model.  Since 1.5.0 Japanese->Chinese prefers the
+direct ja-zh model; this ja->en model remains bundled as the two-stage
+ja->en -> en-zh fallback when the direct model is missing or produces an
+obviously degenerate short sentence.
 """
 
 from __future__ import annotations

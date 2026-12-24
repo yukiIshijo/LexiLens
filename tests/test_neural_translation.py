@@ -32,6 +32,52 @@ def test_split_sentences_keeps_paragraphs_and_punctuation():
     assert split_sentences("One sentence without stop") == ["One sentence without stop"]
 
 
+def test_neural_cleanup_normalizes_chinese_punctuation_and_spacing():
+    from lexilens.neural_engine import _clean_translation
+
+    assert _clean_translation("你好 , 世界 !") == "你好，世界！"
+    assert _clean_translation("不好意思,车站在哪里?") == "不好意思，车站在哪里？"
+    # Numbers and English commas are left untouched.
+    assert _clean_translation("价格是 3,000 元, 谢谢") == "价格是 3,000 元，谢谢"
+    assert _clean_translation("Hello, world.") == "Hello, world."
+
+
+def test_direct_japanese_model_is_preferred_with_pivot_fallback():
+    from lexilens.neural_engine import LocalNeuralTranslator
+
+    translator = LocalNeuralTranslator()
+    if not translator.supports("ja"):
+        pytest.skip("bundled OPUS-MT CTranslate2 models have not been built yet")
+    direct = translator.translate("彼女は毎日日本語を勉強しています。", "ja")
+    assert "她" in direct.text and "日语" in direct.text
+    assert "ja-zh" in direct.model or "ja-zh-ct2" in direct.model
+    # A direct-model artefact ("谢谢你,Thank。") is detected and the two-stage
+    # pivot takes over for that sentence.
+    fallback = translator.translate("ありがとうございます。", "ja")
+    assert fallback.text == "谢谢"
+    assert "ja-en" in fallback.model and "en-zh" in fallback.model
+
+
+def test_japanese_pipeline_falls_back_when_direct_model_missing(monkeypatch):
+    from lexilens.neural_engine import LocalNeuralTranslator
+
+    translator = LocalNeuralTranslator()
+    original_available = translator.available
+
+    def fake_available(pair: str) -> bool:
+        if pair == "ja-zh":
+            return False
+        return original_available(pair)
+
+    monkeypatch.setattr(translator, "available", fake_available)
+    if not translator.supports("ja"):
+        pytest.skip("bundled ja-en/en-zh models are not available")
+    result = translator.translate("こんにちは", "ja")
+    assert result.mode == "neural"
+    assert result.text
+    assert "ja-en" in result.model and "en-zh" in result.model
+
+
 def test_smart_mode_uses_neural_without_key(service, monkeypatch):
     fake = _FakeNeural("你好，世界。")
     service.neural = fake
@@ -117,6 +163,9 @@ def test_legacy_local_config_is_migrated_to_smart(tmp_path):
     assert config.get("subtitle_bg_opacity") == 96
     assert config.get("frame_color") == "#F08A6C"
     assert config.get("capture_protection") is True
+    assert config.get("subtitle_font_size") == 26
+    assert config.get("subtitle_font_color") == ""
+    assert config.get("subtitle_font_family") == ""
 
 
 def test_real_opus_models_translate_english_and_japanese_sentences():

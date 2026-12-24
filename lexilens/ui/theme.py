@@ -234,6 +234,22 @@ QListWidget::item:selected { background: #214850; color: #FFF8EE; }
 QProgressBar { background: #ECE7DD; border: none; border-radius: 3px; height: 6px; text-align: center; color: transparent; }
 QProgressBar::chunk { background: #32A192; border-radius: 3px; }
 QToolTip { background: #17363E; color: #FFF8EC; border: 1px solid #315A62; padding: 6px 8px; border-radius: 4px; }
+QMenuBar { background: #F3F0E8; color: #173038; border-bottom: 1px solid #E1DBD0; padding: 2px 8px; font-size: 13px; }
+QMenuBar::item { background: transparent; padding: 5px 11px; border-radius: 6px; }
+QMenuBar::item:selected { background: #E4F2EE; color: #0F665E; }
+QMenuBar::item:pressed { background: #D7EDE8; }
+QToolBar#MainToolBar {
+    background: #F3F0E8; border: none; border-bottom: 1px solid #E1DBD0;
+    spacing: 3px; padding: 4px 18px;
+}
+QToolBar#MainToolBar::separator { background: #DCD6CA; width: 1px; margin: 5px 8px; }
+QToolBar#MainToolBar QToolButton {
+    background: transparent; color: #214148; border: 1px solid transparent; border-radius: 8px;
+    padding: 5px 10px; font-weight: 600; font-size: 12px;
+}
+QToolBar#MainToolBar QToolButton:hover { background: #EAF3F0; border-color: #C6DED9; color: #0F665E; }
+QToolBar#MainToolBar QToolButton:pressed { background: #DFF0EC; }
+QToolBar#MainToolBar QToolButton:disabled { color: #9BA7A8; }
 QMenu { background: #FFFFFF; border: 1px solid #DCD6CA; padding: 5px; }
 QMenu::item { padding: 7px 18px; border-radius: 5px; }
 QMenu::item:selected { background: #E5F3F0; color: #0F665E; }

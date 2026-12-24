@@ -34,15 +34,19 @@ Marian 模型，由本项目从 Hugging Face 的原始权重转换为 CTranslate
 | 模型 | 用途 | 来源 | 许可 |
 | --- | --- | --- | --- |
 | `Helsinki-NLP/opus-mt-en-zh` | 英语 → 简体中文 | <https://huggingface.co/Helsinki-NLP/opus-mt-en-zh> | Apache-2.0 |
-| `Helsinki-NLP/opus-mt-ja-en` | 日语 → 英语（再经 `opus-mt-en-zh` 转为中文） | 官方权重 <https://huggingface.co/Helsinki-NLP/opus-mt-ja-en>；随包使用同源 CTranslate2 INT8 转换件 <https://huggingface.co/sankity/opus-mt-ja-en-ct2-int8> | Apache-2.0 |
+| `guxiangzhuier/opus-mt-ja-zh-ct2-int8`（基于 `shun89/opus-mt-ja-zh`） | 日语 → 简体中文（直译，首选） | <https://huggingface.co/guxiangzhuier/opus-mt-ja-zh-ct2-int8>（微调来源 <https://huggingface.co/shun89/opus-mt-ja-zh>） | MIT（转换件）/ Apache-2.0（上游） |
+| `Helsinki-NLP/opus-mt-ja-en` | 日语 → 英语（直译异常或缺失时回退，再经 `opus-mt-en-zh` 转为中文） | 官方权重 <https://huggingface.co/Helsinki-NLP/opus-mt-ja-en>；随包使用同源 CTranslate2 INT8 转换件 <https://huggingface.co/sankity/opus-mt-ja-en-ct2-int8> | Apache-2.0 |
 
-日语 → 中文在本地采用 `opus-mt-ja-en` → `opus-mt-en-zh` 两阶段推理，并非
-单一日汉模型。Apache License 2.0 全文见 `resources/licenses/OPUS-MT-APACHE-2.0.txt`。
-`en-zh` 由本项目从官方权重转换并量化为 INT8；`ja-en` 使用 `sankity` 发布的
-同源 CTranslate2 INT8 转换件（README 注明由 CTranslate2 4.9.4 从
-`Helsinki-NLP/opus-mt-ja-en` 转换）。模型权重的著作权归原作者及 OPUS-MT
-项目贡献者所有；本项目未修改训练数据或模型结构，与上述模型作者没有关联或
-背书关系。模型输出可能存在错误，请勿用于医疗、法律等高风险的唯一决策依据。
+日语 → 中文优先使用 `ja-zh` 直译 CTranslate2 INT8 转换件；当直译模型缺失，
+或短句输出出现明显异常（夹杂英文残留、短语不自然重复）时，自动回退到
+`ja-en` → `en-zh` 两阶段推理。Apache License 2.0 全文见
+`resources/licenses/OPUS-MT-APACHE-2.0.txt`，`ja-zh` 的归属说明见
+`resources/licenses/OPUS-MT-JA-ZH-NOTICE.txt`。`en-zh` 由本项目从官方权重转换并
+量化为 INT8；`ja-en` 使用 `sankity` 发布的同源 CTranslate2 INT8 转换件（README
+注明由 CTranslate2 4.9.4 从 `Helsinki-NLP/opus-mt-ja-en` 转换）；`ja-zh` 使用
+`guxiangzhuier` 发布的预转换件。模型权重的著作权归原作者及 OPUS-MT 项目贡献者
+所有；本项目未修改训练数据或模型结构，与上述模型作者没有关联或背书关系。
+模型输出可能存在错误，请勿用于医疗、法律等高风险的唯一决策依据。
 
 ## OCR 与运行时
 

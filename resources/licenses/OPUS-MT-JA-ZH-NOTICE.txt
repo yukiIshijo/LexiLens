@@ -1,0 +1,24 @@
+Local neural translation model notice
+=====================================
+
+Model directory: resources/mt/ja-zh
+
+Source artifact:
+  https://huggingface.co/guxiangzhuier/opus-mt-ja-zh-ct2-int8
+  (license tag: MIT)
+
+Upstream fine-tuned model:
+  https://huggingface.co/shun89/opus-mt-ja-zh
+  (license tag: Apache-2.0; OPUS-MT / Marian architecture)
+
+Upstream OPUS-MT project:
+  https://github.com/Helsinki-NLP/Opus-MT
+  Apache License 2.0 (see OPUS-MT-APACHE-2.0.txt)
+
+The files in resources/mt/ja-zh (config.json, model.bin,
+shared_vocabulary.json, source.spm, target.spm) are the pre-converted
+CTranslate2 INT8 artifact published by guxiangzhuier, used unmodified for
+offline Japanese -> Simplified Chinese sentence translation.  Model weights
+remain the property of their original authors and contributors; LexiLens is
+not affiliated with or endorsed by them.  Machine translation output can
+contain errors; do not use it as the sole basis for high-stakes decisions.

@@ -11,8 +11,8 @@ the duration of the screen grab to avoid self-recognition.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QRect, QRectF, QSize, QTimer, Qt, Signal
-from PySide6.QtGui import QColor, QPainterPath, QRegion
+from PySide6.QtCore import QEvent, QPoint, QRect, QSize, QTimer, Qt, Signal
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QTextBrowser, QVBoxLayout, QWidget,
 )
@@ -20,6 +20,23 @@ from PySide6.QtWidgets import (
 from .ui.icons import icon
 
 SUBTITLE_WIDTH = 560
+MIN_PANEL_WIDTH = 300
+MIN_PANEL_HEIGHT = 104
+DEFAULT_FONT_SIZE = 26
+MIN_FONT_SIZE = 12
+MAX_FONT_SIZE = 72
+_RESIZE_MARGIN = 7
+_RESIZE_CORNER = 16
+_RESIZE_CURSORS = {
+    "n": Qt.SizeVerCursor,
+    "s": Qt.SizeVerCursor,
+    "e": Qt.SizeHorCursor,
+    "w": Qt.SizeHorCursor,
+    "nw": Qt.SizeFDiagCursor,
+    "se": Qt.SizeFDiagCursor,
+    "ne": Qt.SizeBDiagCursor,
+    "sw": Qt.SizeBDiagCursor,
+}
 
 
 def clamp_panel_point(point: QPoint, available: QRect, panel_size: QSize) -> QPoint:
@@ -121,7 +138,9 @@ class LiveTranslationPanel(QWidget):
         self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setWindowTitle("译镜 · 实时字幕页")
-        self.setFixedWidth(SUBTITLE_WIDTH)
+        self.setMinimumSize(MIN_PANEL_WIDTH, MIN_PANEL_HEIGHT)
+        self.resize(SUBTITLE_WIDTH, MIN_PANEL_HEIGHT)
+        self.setMouseTracking(True)
 
         self._drag_offset: QPoint | None = None
         self._state = "working"
@@ -138,17 +157,27 @@ class LiveTranslationPanel(QWidget):
         self._status_text = "监听中 · 等待文字变化"
         self._bg_color = QColor("#0C2228")
         self._bg_opacity = 96
+        self._font_size = DEFAULT_FONT_SIZE
+        self._font_family = ""
+        self._font_color: QColor | None = None
         self._fg_color = QColor("#FFF8EC")
+        self._text_color = QColor("#FFF8EC")
         self._dim_color = QColor("#8FA9AD")
         self.allow_close = False
         self.pinned = False
         self.user_moved = False
+        self.user_resized = False
+        self._resize_edge: str | None = None
+        self._resize_start_pos = QPoint()
+        self._resize_start_geometry = QRect()
         self._resizing = False
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(6, 6, 6, 6)
         self.card = QFrame()
         self.card.setObjectName("LivePanel")
+        self.card.setMouseTracking(True)
+        self.card.installEventFilter(self)
         outer.addWidget(self.card)
         layout = QVBoxLayout(self.card)
         layout.setContentsMargins(12, 6, 12, 9)
@@ -208,11 +237,12 @@ class LiveTranslationPanel(QWidget):
         self.result_browser.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.result_browser.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.result_browser.document().setDocumentMargin(0)
-        self.result_browser.setFixedHeight(34)
+        self.result_browser.setMinimumHeight(34)
         self.result_browser.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         layout.addWidget(self.result_browser)
 
         self._refresh_theme()
+        self.resize(SUBTITLE_WIDTH, max(MIN_PANEL_HEIGHT, self.sizeHint().height()))
         self._resize_to_content()
 
     # --------------------------------------------------------------- pages
@@ -300,10 +330,37 @@ class LiveTranslationPanel(QWidget):
         else:
             self._fg_color = QColor("#FFF8EC")
         self._dim_color = _blend(self._fg_color, parsed, 0.58)
+        self._text_color = self._font_color or self._fg_color
         self._refresh_theme()
+
+    def set_font(self, *, size: int | None = None, color=None, family: str | None = None) -> None:
+        """Apply the subtitle text font. ``color=""`` restores auto contrast."""
+        if size is not None:
+            try:
+                self._font_size = max(MIN_FONT_SIZE, min(MAX_FONT_SIZE, int(size)))
+            except (TypeError, ValueError):
+                pass
+        if color is not None:
+            if isinstance(color, QColor):
+                parsed = QColor(color)
+            else:
+                value = str(color or "").strip()
+                parsed = QColor(value) if value else QColor()
+            self._font_color = parsed if parsed.isValid() else None
+        if family is not None:
+            self._font_family = str(family or "").strip()
+        self._text_color = self._font_color or self._fg_color
+        self._refresh_theme()
+        self._resize_to_content()
+
+    def _font_family_css(self) -> str:
+        family = self._font_family.replace("'", "").replace("\\", "").strip()
+        prefix = f"'{family}', " if family else ""
+        return f"{prefix}'Segoe UI', 'Microsoft YaHei UI', 'Yu Gothic UI'"
 
     def _refresh_theme(self) -> None:
         fg = self._fg_color
+        text = self._text_color
         bg = self._bg_color
         dim = self._dim_color
         alpha = int(round(255 * self._bg_opacity / 100.0))
@@ -315,8 +372,8 @@ class LiveTranslationPanel(QWidget):
         self.result_browser.setStyleSheet(
             "QTextBrowser#liveResult {"
             " background: transparent; border: none; padding: 0px;"
-            f" color: {fg.name()}; font-family: 'Segoe UI', 'Microsoft YaHei UI', 'Yu Gothic UI';"
-            " font-size: 26px; font-weight: 600;"
+            f" color: {text.name()}; font-family: {self._font_family_css()};"
+            f" font-size: {self._font_size}px; font-weight: 600;"
             f" selection-background-color: {_rgba(fg, 85)}; selection-color: {bg.name()}; }}"
         )
         self.index_badge.setStyleSheet(
@@ -427,7 +484,10 @@ class LiveTranslationPanel(QWidget):
     # --------------------------------------------------------------- sizing
 
     def _document_width(self) -> int:
-        return SUBTITLE_WIDTH - 12 - 24 - 16
+        return max(80, self.width() - 12 - 24 - 16)
+
+    def _update_document_width(self) -> None:
+        self.result_browser.document().setTextWidth(self._document_width())
 
     def _resize_to_content(self) -> None:
         if self._resizing:
@@ -436,35 +496,175 @@ class LiveTranslationPanel(QWidget):
         try:
             document = self.result_browser.document()
             document.setTextWidth(self._document_width())
+            if self.user_resized:
+                return
             desired = int(document.size().height()) + 2
             height = max(34, min(250, desired))
-            if self.result_browser.height() != height:
+            if self.result_browser.height() != height or self.result_browser.maximumHeight() != height:
                 self.result_browser.setFixedHeight(height)
+            self.card.layout().invalidate()
+            self.layout().invalidate()
             self.layout().activate()
-            self.adjustSize()
+            self.card.layout().activate()
+            self.layout().activate()
+            hint = self.sizeHint()
+            target_w = max(self.minimumWidth(), self.width())
+            target_h = max(self.minimumHeight(), hint.height())
+            if self.width() != target_w or self.height() != target_h:
+                self.resize(target_w, target_h)
             self.sizeChanged.emit()
         finally:
             self._resizing = False
 
+    # --------------------------------------------------------------- resize
+
+    def _resize_zone(self, pos: QPoint) -> str:
+        width, height = self.width(), self.height()
+        x, y = pos.x(), pos.y()
+        if x < 0 or y < 0 or x >= width or y >= height:
+            return ""
+        left, right = x <= _RESIZE_MARGIN, x >= width - _RESIZE_MARGIN
+        top, bottom = y <= _RESIZE_MARGIN, y >= height - _RESIZE_MARGIN
+        near_left, near_right = x <= _RESIZE_CORNER, x >= width - _RESIZE_CORNER
+        near_top, near_bottom = y <= _RESIZE_CORNER, y >= height - _RESIZE_CORNER
+        if (top and near_left) or (left and near_top):
+            return "nw"
+        if (top and near_right) or (right and near_top):
+            return "ne"
+        if (bottom and near_left) or (left and near_bottom):
+            return "sw"
+        if (bottom and near_right) or (right and near_bottom):
+            return "se"
+        if left:
+            return "w"
+        if right:
+            return "e"
+        if top:
+            return "n"
+        if bottom:
+            return "s"
+        return ""
+
+    def _set_cursor_for_zone(self, zone: str) -> None:
+        cursor = _RESIZE_CURSORS.get(zone)
+        if cursor is None:
+            self.unsetCursor()
+            self.card.unsetCursor()
+        else:
+            self.setCursor(cursor)
+            self.card.setCursor(cursor)
+
+    def _begin_resize(self, zone: str, global_pos: QPoint) -> None:
+        self._resize_edge = zone
+        self._resize_start_pos = QPoint(global_pos)
+        self._resize_start_geometry = QRect(self.geometry())
+        self._drag_offset = None
+        self._set_cursor_for_zone(zone)
+
+    def _mark_user_resized(self) -> None:
+        if self.user_resized:
+            return
+        self.user_resized = True
+        self.user_moved = True
+        self.result_browser.setMinimumHeight(34)
+        self.result_browser.setMaximumHeight(16777215)
+        self.result_browser.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+
+    def _apply_resize_drag(self, global_pos: QPoint) -> None:
+        if not self._resize_edge:
+            return
+        delta = global_pos - self._resize_start_pos
+        current = QRect(self._resize_start_geometry)
+        left, top, right, bottom = current.left(), current.top(), current.right(), current.bottom()
+        min_width, min_height = self.minimumWidth(), self.minimumHeight()
+        if "w" in self._resize_edge:
+            left = min(left + delta.x(), right - min_width + 1)
+        if "e" in self._resize_edge:
+            right = max(right + delta.x(), left + min_width - 1)
+        if "n" in self._resize_edge:
+            top = min(top + delta.y(), bottom - min_height + 1)
+        if "s" in self._resize_edge:
+            bottom = max(bottom + delta.y(), top + min_height - 1)
+        target = QRect(left, top, right - left + 1, bottom - top + 1)
+        if target == self.geometry():
+            return
+        self._mark_user_resized()
+        self.setGeometry(target)
+        self._update_document_width()
+
+    def _end_resize(self) -> None:
+        changed = self._resize_edge is not None and self.geometry() != self._resize_start_geometry
+        self._resize_edge = None
+        self._set_cursor_for_zone("")
+        if changed:
+            self._update_document_width()
+            self.sizeChanged.emit()
+
     # --------------------------------------------------------------- window
 
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if hasattr(self, "result_browser") and not self._resizing:
+            self._update_document_width()
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802
+        if watched is self.card:
+            event_type = event.type()
+            if event_type == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+                zone = self._resize_zone(self.mapFromGlobal(event.globalPosition().toPoint()))
+                if zone:
+                    self._begin_resize(zone, event.globalPosition().toPoint())
+                    event.accept()
+                    return True
+            elif event_type == QEvent.MouseMove:
+                if self._resize_edge and event.buttons() & Qt.LeftButton:
+                    self._apply_resize_drag(event.globalPosition().toPoint())
+                    event.accept()
+                    return True
+                if not (event.buttons() & Qt.LeftButton):
+                    zone = self._resize_zone(self.mapFromGlobal(event.globalPosition().toPoint()))
+                    self._set_cursor_for_zone(zone)
+            elif event_type == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton and self._resize_edge:
+                self._end_resize()
+                event.accept()
+                return True
+            elif event_type == QEvent.Leave and not self._resize_edge:
+                self._set_cursor_for_zone("")
+        return super().eventFilter(watched, event)
+
     def mousePressEvent(self, event) -> None:  # noqa: N802
-        zone = 72 if self.page_bar.isVisible() else 42
-        if event.button() == Qt.LeftButton and not self.pinned and event.position().y() <= zone:
-            self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
-            event.accept()
-            return
+        if event.button() == Qt.LeftButton:
+            zone = self._resize_zone(event.position().toPoint())
+            if zone:
+                self._begin_resize(zone, event.globalPosition().toPoint())
+                event.accept()
+                return
+            drag_zone = 72 if self.page_bar.isVisible() else 42
+            if not self.pinned and event.position().y() <= drag_zone:
+                self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+                event.accept()
+                return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if self._resize_edge and event.buttons() & Qt.LeftButton:
+            self._apply_resize_drag(event.globalPosition().toPoint())
+            event.accept()
+            return
         if self._drag_offset is not None and not self.pinned and event.buttons() & Qt.LeftButton:
             self.move(event.globalPosition().toPoint() - self._drag_offset)
             self.user_moved = True
             event.accept()
             return
+        if not (event.buttons() & Qt.LeftButton):
+            self._set_cursor_for_zone(self._resize_zone(event.position().toPoint()))
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton and self._resize_edge:
+            self._end_resize()
+            event.accept()
+            return
         self._drag_offset = None
         super().mouseReleaseEvent(event)
 

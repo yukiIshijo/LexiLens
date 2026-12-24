@@ -163,6 +163,12 @@ class LiveSession(QObject):
         self.frame = frame
         panel = LiveTranslationPanel()
         panel.set_background(self.owner._subtitle_bg_color(), self.owner._subtitle_bg_opacity())
+        if hasattr(self.owner, "_subtitle_font_size"):
+            panel.set_font(
+                size=self.owner._subtitle_font_size(),
+                color=self.owner._subtitle_font_color_raw(),
+                family=self.owner._subtitle_font_family_raw(),
+            )
         panel.pauseRequested.connect(lambda _number: self.toggle_pause())
         panel.stopRequested.connect(lambda _number: self.owner._end_live_session(self))
         panel.refreshRequested.connect(lambda _number: self.force_refresh())
