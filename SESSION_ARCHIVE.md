@@ -16,6 +16,10 @@
     $env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')
     ```
   - 仓库 local config 设置了 `http.proxy=http://127.0.0.1:7897`、`http.postBuffer=524288000`、`http.version=HTTP/1.1`
+  - **代理注意**：`127.0.0.1:7897` 可能未运行；若 `git push` 报 `Failed to connect to github.com ... over proxy`，可直接绕过代理推送：
+    ```powershell
+    git -c http.proxy= push origin main
+    ```
   - 凭据由 Windows Credential Manager（`credential.helper=manager`）保存，GitHub 账号为 `yukiIshijo`；无 `gh` CLI
   - 之前已推送到 `origin/main` 的提交：
     - `cca6eb2` chore: 初始化仓库（1.4.0 基线）
