@@ -19,7 +19,8 @@ from PySide6.QtCore import QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, S
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QRegion
 from PySide6.QtWidgets import QWidget
 
-PAD = 12
+PAD = 20
+BADGE_RADIUS = 13.0
 MIN_REGION_WIDTH = 96
 MIN_REGION_HEIGHT = 34
 
@@ -70,46 +71,60 @@ class FrameVisualOverlay(QWidget):
         )
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WA_DeleteOnClose, False)
-        self.setToolTip("翻译选区框架：框内和边框线条均可点击穿透，仅拖动、缩放、× 控件可交互")
+        # Layered translucent background so the border band and corner badge
+        # can be painted semi-transparently while the mask keeps the interior
+        # outside the window region (click-through).
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setToolTip("翻译选区框架：半透明边框；框内点击穿透，仅拖动、缩放、× 控件可交互")
 
     def update_mask(self) -> None:
-        """Only the drawn border band and badge belong to this window.
+        """Only the drawn border band and corner badge belong to this window.
 
-        A non-layered shaped window is used (instead of a translucent layered
-        window) so Windows' capture-exclusion API works.  The hollow interior
-        is outside the window region and therefore clicks straight through.
+        The mask keeps the hollow interior outside the window region so mouse
+        input passes straight through to the app beneath; the translucent
+        background then lets the border band and badge be semi-transparent.
         """
         w, h = self.frame.region.width(), self.frame.region.height()
         outer = QRect(PAD - 3, PAD - 3, w + 6, h + 6)
         inner = QRect(PAD + 3, PAD + 3, max(0, w - 6), max(0, h - 6)).intersected(outer)
         mask = QRegion(outer).subtracted(QRegion(inner))
-        mask = mask.united(QRegion(QRect(PAD + 7, PAD + 7, 26, 26), QRegion.Ellipse))
+        badge = int(BADGE_RADIUS * 2)
+        mask = mask.united(
+            QRegion(QRect(PAD - int(BADGE_RADIUS), PAD - int(BADGE_RADIUS), badge, badge), QRegion.Ellipse)
+        )
         self.setMask(mask)
 
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
         border = QRectF(PAD, PAD, self.frame.region.width(), self.frame.region.height())
-        # The shaped window is opaque where it exists, so the whole border band
-        # gets the dark under-stroke first; coral is painted on top of it.
+        dark = QColor("#102D34")
+        dark.setAlpha(150)
+        accent = QColor(self.frame.color)
+        accent.setAlpha(205)
         painter.setBrush(Qt.NoBrush)
-        painter.setPen(QPen(QColor("#102D34"), 6.0, Qt.SolidLine, Qt.SquareCap, Qt.MiterJoin))
+        painter.setPen(QPen(dark, 6.0, Qt.SolidLine, Qt.SquareCap, Qt.MiterJoin))
         painter.drawRect(border)
-        painter.setPen(QPen(self.frame.color, 2.0, Qt.SolidLine, Qt.SquareCap, Qt.MiterJoin))
+        painter.setPen(QPen(accent, 2.0, Qt.SolidLine, Qt.SquareCap, Qt.MiterJoin))
         painter.drawRect(border)
-        # Small numbered badge inside the top-left corner; it is visual only.
-        cx, cy = PAD + 20.0, PAD + 20.0
-        # Paint the whole masked badge disc so no palette background shows.
+        # Number badge sits on the top-left corner of the border (visual only).
+        cx, cy = float(PAD), float(PAD)
         painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor("#102D34"))
-        painter.drawEllipse(QPointF(cx, cy), 12.5, 12.5)
-        painter.setBrush(self.frame.color)
-        painter.drawEllipse(QPointF(cx, cy), 10.5, 10.5)
+        badge_dark = QColor("#102D34")
+        badge_dark.setAlpha(205)
+        painter.setBrush(badge_dark)
+        painter.drawEllipse(QPointF(cx, cy), BADGE_RADIUS, BADGE_RADIUS)
+        badge_fill = QColor(self.frame.color)
+        badge_fill.setAlpha(225)
+        painter.setBrush(badge_fill)
+        painter.drawEllipse(QPointF(cx, cy), BADGE_RADIUS - 2.0, BADGE_RADIUS - 2.0)
         font = QFont("Segoe UI")
         font.setPixelSize(12)
         font.setWeight(QFont.Bold)
         painter.setFont(font)
-        painter.setPen(_text_on(self.frame.color))
+        text_color = _text_on(self.frame.color)
+        text_color.setAlpha(245)
+        painter.setPen(text_color)
         painter.drawText(QRectF(cx - 12, cy - 12, 24, 24), Qt.AlignCenter, str(self.index))
         painter.end()
 
@@ -137,6 +152,7 @@ class FrameHandle(QWidget):
         )
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WA_DeleteOnClose, False)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setCursor(_corner_cursor(kind))
         sizes = {"move": QSize(42, 22), "cancel": QSize(28, 28)}
         self.setFixedSize(sizes.get(kind, QSize(24, 24)))
@@ -164,7 +180,7 @@ class FrameHandle(QWidget):
         if self.kind == "move":
             return "拖动移动翻译区域"
         if self.kind == "cancel":
-            return "取消这个选区的翻译并移除框架"
+            return "取消这个选区的翻译并移除框架（位于边框外右上角）"
         return "拖动这个角调整翻译区域大小"
 
     def paintEvent(self, event) -> None:  # noqa: N802
@@ -173,27 +189,41 @@ class FrameHandle(QWidget):
         cx, cy = self.width() / 2.0, self.height() / 2.0
         if self.kind == "move":
             pill = QRect(2, 2, self.width() - 4, self.height() - 4)
-            painter.setPen(QPen(self.frame.color, 1.5))
-            painter.setBrush(QColor("#0E262D"))
+            edge = QColor(self.frame.color)
+            edge.setAlpha(210)
+            painter.setPen(QPen(edge, 1.5))
+            painter.setBrush(QColor(14, 38, 45, 185))
             painter.drawRoundedRect(pill, 8, 8)
             painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor("#FFF6E7"))
+            dots = QColor("#FFF6E7")
+            dots.setAlpha(230)
+            painter.setBrush(dots)
             for row in (-5, 0, 5):
                 painter.drawEllipse(QPointF(cx - 3.2, cy + row), 1.7, 1.7)
                 painter.drawEllipse(QPointF(cx + 3.2, cy + row), 1.7, 1.7)
         elif self.kind == "cancel":
-            painter.setPen(QPen(QColor("#102D34"), 1.4))
-            painter.setBrush(self.frame.color)
+            edge = QColor("#102D34")
+            edge.setAlpha(200)
+            fill = QColor(self.frame.color)
+            fill.setAlpha(215)
+            painter.setPen(QPen(edge, 1.4))
+            painter.setBrush(fill)
             painter.drawEllipse(QPointF(cx, cy), 11.3, 11.3)
-            painter.setPen(QPen(_text_on(self.frame.color), 2.3, Qt.SolidLine, Qt.RoundCap))
+            cross = _text_on(self.frame.color)
+            cross.setAlpha(240)
+            painter.setPen(QPen(cross, 2.3, Qt.SolidLine, Qt.RoundCap))
             painter.drawLine(QPointF(cx - 4.0, cy - 4.0), QPointF(cx + 4.0, cy + 4.0))
             painter.drawLine(QPointF(cx + 4.0, cy - 4.0), QPointF(cx - 4.0, cy + 4.0))
         else:
             # Corner nub: paint the full mask coral, then a cream inset.
+            fill = QColor(self.frame.color)
+            fill.setAlpha(215)
             painter.setPen(Qt.NoPen)
-            painter.setBrush(self.frame.color)
+            painter.setBrush(fill)
             painter.drawRoundedRect(QRectF(cx - 7, cy - 7, 14.0, 14.0), 2.2, 2.2)
-            painter.setBrush(QColor("#FFF8EC") if _luminance(self.frame.color) <= 0.55 else QColor("#102D34"))
+            inset = QColor("#FFF8EC") if _luminance(self.frame.color) <= 0.55 else QColor("#102D34")
+            inset.setAlpha(235)
+            painter.setBrush(inset)
             painter.drawRoundedRect(QRectF(cx - 4.9, cy - 4.9, 9.8, 9.8), 1.4, 1.4)
         painter.end()
 
@@ -281,6 +311,18 @@ class RegionFrame(QObject):
         self.visual.index = self.index
         self.visual.update()
 
+    def _cancel_center(self) -> QPoint:
+        """Cancel button sits outside the frame, just past the top-right corner."""
+        r = self.region
+        sg = self.screen_geometry
+        x = r.x() + r.width() + 16
+        y = r.y() - 16
+        if sg.isValid():
+            half = 14
+            x = min(max(x, sg.left() + half), sg.right() - half + 1)
+            y = min(max(y, sg.top() + half), sg.bottom() - half + 1)
+        return QPoint(x, y)
+
     def _corner_center(self, kind: str) -> QPoint:
         r = self.region
         return {
@@ -289,8 +331,8 @@ class RegionFrame(QObject):
             "sw": QPoint(r.x(), r.y() + r.height()),
             "se": QPoint(r.x() + r.width(), r.y() + r.height()),
             "move": QPoint(r.x() + r.width() // 2, r.y()),
-            # Inside the top-right corner, clear of the resize grip.
-            "cancel": QPoint(r.x() + r.width() - 24, r.y() + 24),
+            # Outside the frame, past the top-right corner (clear of resize grips).
+            "cancel": self._cancel_center(),
         }[kind]
 
     def _apply_geometry(self) -> None:

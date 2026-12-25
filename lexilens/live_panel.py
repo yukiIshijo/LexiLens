@@ -147,7 +147,7 @@ class LiveTranslationPanel(QWidget):
         self._paused = False
         self._has_error = False
         self._retryable = False
-        self._index = 1
+        self._index = 0
         self._pages: list[dict] = []
         self._page_numbers: list[int] = []
         self._page_buttons: dict[int, QPushButton] = {}
@@ -200,7 +200,7 @@ class LiveTranslationPanel(QWidget):
         self.grip.setCursor(Qt.SizeAllCursor)
         self.grip.setToolTip("按住顶部拖动字幕；其它位置可点击穿透")
         toolbar.addWidget(self.grip)
-        self.index_badge = QLabel("1")
+        self.index_badge = QLabel("0")
         self.index_badge.setObjectName("LiveIndex")
         self.index_badge.setProperty("liveState", self._state)
         self.index_badge.setAlignment(Qt.AlignCenter)

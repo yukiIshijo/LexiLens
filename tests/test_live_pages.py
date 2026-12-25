@@ -134,13 +134,13 @@ def test_live_region_retranslates_only_when_text_changes(qapp, app_home, tmp_pat
         window._live_timer.stop()
         panel = session.panel
         assert session.active and session.frame is not None and panel is not None
-        assert session.frame.index == 1
+        assert session.frame.index == 0
         assert session.last_hash
         # OCR main window visible; all pages live in the one OCR app.
         assert window.isVisible() and not window.isMinimized()
         assert window.ocr_edit.isReadOnly()
         assert window.page_tabs.count() == 1
-        assert window.page_tabs.tabText(0) == "页面 1"
+        assert window.page_tabs.tabText(0) == "页面 0"
         for control in (
             panel.pin_button, panel.pause_button, panel.refresh_button,
             panel.copy_button, panel.stop_button,
@@ -162,7 +162,7 @@ def test_live_region_retranslates_only_when_text_changes(qapp, app_home, tmp_pat
         assert Path(window.history.items()[0].capture_path).exists()
         assert window.ocr_edit.toPlainText() == "Hello"
         assert window._current_result is not None and window._current_result.text == "你好"
-        assert "页面 1" in window.ocr_badge.text()
+        assert "页面 0" in window.ocr_badge.text()
 
         session.tick()
         assert not session.busy
@@ -277,15 +277,15 @@ def test_multiple_pages_keep_individual_subtitles_and_share_page_numbers(qapp, a
         # Both on-screen subtitles remain visible and independent, as before.
         assert panel1 is not None and panel2 is not None and panel1 is not panel2
         assert panel1.isVisible() and panel2.isVisible()
-        assert panel1.index_badge.text() == "1" and panel2.index_badge.text() == "2"
-        assert panel1._page_numbers == [1] and panel2._page_numbers == [2]
+        assert panel1.index_badge.text() == "0" and panel2.index_badge.text() == "1"
+        assert panel1._page_numbers == [0] and panel2._page_numbers == [1]
         # One OCR app has two pages; active page is first, and only it drives
         # the main preview while both subtitles stay on screen.
         assert window.page_tabs.count() == 2
-        assert window.page_tabs.tabText(0) == "页面 1"
-        assert window.page_tabs.tabText(1) == "页面 2"
-        assert first.sequence == 1 and second.sequence == 2
-        assert first.frame.index == 1 and second.frame.index == 2
+        assert window.page_tabs.tabText(0) == "页面 0"
+        assert window.page_tabs.tabText(1) == "页面 1"
+        assert first.sequence == 0 and second.sequence == 1
+        assert first.frame.index == 0 and second.frame.index == 1
         assert window._active_live_session() is first
         assert window.action_live.text() == "添加页面"
         assert window.action_multi.text() == "添加多框"
@@ -315,7 +315,7 @@ def test_multiple_pages_keep_individual_subtitles_and_share_page_numbers(qapp, a
         assert window._active_live_session() is second
         assert window.ocr_edit.toPlainText() == "Good evening"
         assert window._current_result is not None and window._current_result.text == "晚上好"
-        assert panel2.index_badge.text() == "2"
+        assert panel2.index_badge.text() == "1"
         assert panel1.isVisible() and panel2.isVisible()
         window.page_tabs.setCurrentIndex(0)
         _spin(qapp, 0.15)
@@ -354,23 +354,23 @@ def test_multiple_pages_keep_individual_subtitles_and_share_page_numbers(qapp, a
         panel2.pause_button.click()
         assert not second.paused
 
-        # Closing page 1 via its own subtitle stop icon leaves page 2's subtitle
-        # open and renumbers that remaining page everywhere: main tab, subtitle
-        # badge and on-screen frame.
+        # Closing page 0 via its own subtitle stop icon leaves page 1's
+        # subtitle open and renumbers that remaining page everywhere (from
+        # page 1 to page 0) in the main tab, subtitle badge and frame.
         panel1.stop_button.click()
         _spin(qapp, 0.25)
         first = None
         assert len(window._live_sessions) == 1
         assert second.active and second.frame is not None and second.panel is panel2
-        assert second.sequence == 1 and second.frame.index == 1
-        assert window.page_tabs.count() == 1 and window.page_tabs.tabText(0) == "页面 1"
-        assert panel2.isVisible() and panel2.index_badge.text() == "1"
+        assert second.sequence == 0 and second.frame.index == 0
+        assert window.page_tabs.count() == 1 and window.page_tabs.tabText(0) == "页面 0"
+        assert panel2.isVisible() and panel2.index_badge.text() == "0"
         assert not panel1.isVisible()
         assert "晚上好" in panel2.result_browser.toPlainText()
         assert window._active_live_session() is second
         assert window.ocr_edit.toPlainText() == "Good evening"
         assert window._current_result is not None and window._current_result.text == "晚上好"
-        assert "停止页面 1" in panel2.stop_button.toolTip()
+        assert "停止页面 0" in panel2.stop_button.toolTip()
         assert window.action_multi.isEnabled() and window.action_live.isEnabled()
 
         panel2.pause_button.click()
@@ -400,14 +400,28 @@ def test_region_frame_is_hollow_and_supports_move_resize_cancel(qapp):
 
     frame = RegionFrame(QRect(200, 200, 320, 90), QRect(0, 0, 1920, 1080), 1)
     try:
-        assert not frame.visual.testAttribute(Qt.WA_TranslucentBackground)
+        assert frame.visual.testAttribute(Qt.WA_TranslucentBackground)
+        assert frame.handles["cancel"].testAttribute(Qt.WA_TranslucentBackground)
         visual_mask = frame.visual.mask()
         assert not visual_mask.isEmpty()
-        assert not visual_mask.contains(QPoint(12 + 160, 12 + 45))
-        assert visual_mask.contains(QPoint(32, 32))
+        assert not visual_mask.contains(QPoint(20 + 160, 20 + 45))
+        # Badge is painted on the top-left corner of the border, not inset.
+        assert visual_mask.contains(QPoint(20, 20))
+        assert visual_mask.contains(QPoint(12, 12))
         assert set(frame.handles) == {"move", "nw", "ne", "sw", "se", "cancel"}
         assert all(handle.width() <= 42 and handle.height() <= 28 for handle in frame.handles.values())
-        assert frame.visual.geometry() == QRect(188, 188, 344, 114)
+        assert frame.visual.geometry() == QRect(180, 180, 360, 130)
+        # Cancel button sits outside the frame (top-right, outside the border).
+        region_rect = QRect(200, 200, 320, 90)
+        cancel_rect = frame.handles["cancel"].geometry()
+        assert not cancel_rect.intersects(region_rect)
+        assert cancel_rect.left() > region_rect.right()
+        assert cancel_rect.bottom() < region_rect.top()
+        # Border paint is genuinely semi-transparent, interior stays transparent.
+        rendered = frame.visual.grab().toImage()
+        border_alpha = rendered.pixelColor(20 + 40, 20).alpha()
+        assert 0 < border_alpha < 255
+        assert rendered.pixelColor(20 + 160, 20 + 45).alpha() == 0
 
         frame.begin_edit("move", QPoint(300, 200))
         frame.drag_to(QPoint(360, 240))
@@ -499,7 +513,7 @@ def test_changing_frame_region_retranslates_and_cancel_stops_page(qapp, app_home
         assert len(window._live_sessions) == 1
         assert window.history.items()[0].translated_text == "晚上好"
         assert "早上好" not in panel.result_browser.toPlainText()
-        assert session.sequence == 1 and frame.index == 1
+        assert session.sequence == 0 and frame.index == 0
 
         frame.request_cancel()
         _spin(qapp, 0.3)
@@ -604,7 +618,7 @@ def test_subtitle_background_color_opacity_and_frame_color_apply_live(qapp, app_
         assert second.panel._font_size == 32
         assert second.panel._font_color.name() == "#ffd166"
         assert second.panel._font_family == "Microsoft YaHei UI"
-        assert second.panel.index_badge.text() == "2"
+        assert second.panel.index_badge.text() == "1"
         assert _wait_until(qapp, lambda: second.last_result is not None and not second.busy, 30)
         window._end_live_session(second, restore_focus=False)
         _spin(qapp, 0.2)

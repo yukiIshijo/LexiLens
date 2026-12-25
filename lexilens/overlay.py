@@ -117,12 +117,12 @@ class SelectionOverlay(QWidget):
         painter.fillRect(0, 0, width, height, QColor(7, 18, 23, 146))
 
         if self._multi:
-            for number, rect in enumerate(self._finished, start=1):
+            for number, rect in enumerate(self._finished, start=0):
                 self._draw_live_region(painter, rect, number)
             selection = self.selection_rect()
             valid = self._start is not None and selection.width() >= 2 and selection.height() >= 2
             if valid:
-                self._draw_live_region(painter, selection, len(self._finished) + 1, active=True)
+                self._draw_live_region(painter, selection, len(self._finished), active=True)
             elif self._hover is not None and not self._dragging:
                 self._draw_crosshair(painter)
             if not self._dragging:

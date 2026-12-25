@@ -4,7 +4,8 @@
 
 ## 项目概览
 
-- 项目：**译镜 LexiLens**，当前版本见 `lexilens/__init__.py` 的 `__version__`（目前为 `1.4.0`）。
+- 项目：**译镜 LexiLens**，当前版本见 `lexilens/__init__.py` 的 `__version__`（目前为 `1.5.0`）。
+- 会话交接与最近一轮改动摘要见根目录 `SESSION_ARCHIVE.md`；继续开发前先读该文件可快速恢复上下文。
 - 类型：本地优先的 Windows 桌面翻译工具，Python 3.10+、PySide6。界面和用户提示以中文为主。
 - 两个程序共用 `lexilens/service.py` 的 `TranslationService`：
   - **翻译工作台**：`lexilens/translator_app.py` / `translator_window.py`。
@@ -16,7 +17,7 @@
 项目已有 `.venv`，优先使用它，不要随意重建或升级环境。
 
 ```powershell
-# 运行全部测试（README 在 1.4.0 记录的基线是 62 项全部通过）
+# 运行全部测试（当前基线 76 项全部通过，见 SESSION_ARCHIVE.md）
 .\.venv\Scripts\python.exe -m pytest -q
 
 # 只跑相关测试
@@ -47,7 +48,7 @@
 - `lexilens/local_engine.py`：本地词典查词、词形/活用还原、逐词对照。
 - `lexilens/config.py`、`security.py`、`paths.py`、`history.py`、`dictionaries.py`、`languages.py`、`textnorm.py`：设置、DPAPI、路径、历史、词典和语言处理。
 - `lexilens/translator_window.py`、`ocr_window.py`：两个主窗口。
-- `lexilens/overlay.py`、`live_session.py`、`live_panel.py`、`region_frame.py`：截图选区、实时翻译会话、独立字幕窗和镂空框架。
+- `lexilens/region_frame.py`、`floating_ball.py`：实时选区半透明边框、左上角 0 基编号角标、边框外取消键，以及可吸附屏幕边缘的半透明悬浮球（菜单复用主窗口原功能）。
 - `lexilens/ui/`：主题、控件与自定义对话框。`lexilens/ocr_engine.py`：RapidOCR 懒加载。
 - `resources/`：运行资源（内置词典、`mt` 模型、图标、许可、版本信息）；`tests/`：自动化测试；`tools/`：数据/图标/模型/打包工具；`screenshots/`：README 截图。
 - `app_launcher.py`：PyInstaller 单入口，根据 EXE 名称或 `ocr` 参数选择翻译器或 OCR 程序。

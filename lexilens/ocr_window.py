@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 
 from . import APP_NAME, __version__
 from .config import DEFAULT_CONFIG, ConfigStore
+from .floating_ball import FloatingBall
 from .history import HistoryItem, HistoryStore
 from .languages import detect_language, language_label
 from .live_panel import LiveTranslationPanel, _luminance, choose_panel_position
@@ -165,6 +166,8 @@ class OcrWindow(QMainWindow):
         self.resize(1320, 850)
         self.setAcceptDrops(True)
         self._build_ui()
+        self.floating_ball = FloatingBall(self)
+        self._floating_ball_placed = False
         self._restore_geometry()
         self._refresh_history_list()
         self._refresh_key_banner()
@@ -1118,6 +1121,9 @@ class OcrWindow(QMainWindow):
         """Apply or remove Windows capture exclusion for main window and frames."""
         enabled = self._capture_protection_enabled()
         exclude_from_capture(self, enabled)
+        ball = getattr(self, "floating_ball", None)
+        if ball is not None:
+            ball.set_capture_protection(enabled)
         for session in getattr(self, "_live_sessions", []):
             if session.frame is not None:
                 session.frame.set_capture_protection(enabled)
@@ -1222,6 +1228,9 @@ class OcrWindow(QMainWindow):
         # backdrop clean while adding another box.
         for session in self._live_sessions:
             session.hide_chrome()
+        ball = getattr(self, "floating_ball", None)
+        if ball is not None:
+            ball.hide()
         self.hide()
         QTimer.singleShot(230, self._show_region_selector)
 
@@ -1264,6 +1273,34 @@ class OcrWindow(QMainWindow):
         self.show()
         self.raise_()
         self.activateWindow()
+        ball = getattr(self, "floating_ball", None)
+        if ball is not None:
+            if not getattr(self, "_floating_ball_placed", False):
+                ball.dock_initially(self.screen() or QGuiApplication.primaryScreen())
+                self._floating_ball_placed = True
+            ball.show()
+            ball.collapse()
+            ball.raise_()
+
+    def _show_main_window(self) -> None:
+        if self.isMinimized():
+            self.showNormal()
+        else:
+            self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def _ensure_floating_ball(self) -> None:
+        ball = getattr(self, "floating_ball", None)
+        if ball is None:
+            return
+        if self.selector.active or self._capture_pending:
+            return
+        if not getattr(self, "_floating_ball_placed", False):
+            ball.dock_initially(self.screen() or QGuiApplication.primaryScreen())
+            self._floating_ball_placed = True
+        ball.show()
+        ball.raise_()
 
     def _on_region_selected(self, image, metadata) -> None:
         if image is None or image.isNull():
@@ -1335,6 +1372,15 @@ class OcrWindow(QMainWindow):
             ):
                 panel.hide()
                 hidden_panels.append(panel)
+        hidden_ball = None
+        ball = getattr(self, "floating_ball", None)
+        if (
+            ball is not None
+            and ball.isVisible()
+            and ball.frameGeometry().intersects(region_rect)
+        ):
+            ball.hide()
+            hidden_ball = ball
         hidden_frames = []
         if not self._capture_protection_enabled():
             # With capture protection off, frames are visible to screenshots
@@ -1350,7 +1396,7 @@ class OcrWindow(QMainWindow):
                     for handle in frame.handles.values():
                         handle.hide()
                     hidden_frames.append(frame)
-        if hidden_panels or hidden_frames:
+        if hidden_panels or hidden_frames or hidden_ball is not None:
             QApplication.processEvents()
             if sys.platform == "win32":
                 try:
@@ -1365,6 +1411,8 @@ class OcrWindow(QMainWindow):
                 panel.raise_()
             for frame in hidden_frames:
                 frame.show()
+            if hidden_ball is not None:
+                hidden_ball.show()
 
     # ------------------------------------------------------------ pages helpers
 
@@ -1403,7 +1451,7 @@ class OcrWindow(QMainWindow):
         self.page_tabs.setTabToolTip(index, self._page_tab_tooltip(session))
 
     def _renumber_live_pages(self) -> None:
-        for index, session in enumerate(self._live_sessions, start=1):
+        for index, session in enumerate(self._live_sessions, start=0):
             if session.sequence != index:
                 session.sequence = index
                 if session.frame is not None:
@@ -1479,7 +1527,7 @@ class OcrWindow(QMainWindow):
         session = LiveSession(
             self,
             self._next_live_id,
-            len(self._live_sessions) + 1,
+            len(self._live_sessions),
             dict(metadata),
             initial_image,
             self._ocr_mode(),
@@ -2123,6 +2171,7 @@ class OcrWindow(QMainWindow):
         super().showEvent(event)
         if hasattr(self, "action_capture_protection"):
             self._apply_capture_protection()
+        self._ensure_floating_ball()
         if not self._hotkey_attempted and QGuiApplication.platformName() == "windows":
             self._hotkey_attempted = True
             try:
@@ -2273,5 +2322,9 @@ class OcrWindow(QMainWindow):
             self.font_dialog.close()
             self.font_dialog.deleteLater()
             self.font_dialog = None
+        if getattr(self, "floating_ball", None) is not None:
+            self.floating_ball.close()
+            self.floating_ball.deleteLater()
+            self.floating_ball = None
         self._save_geometry()
         event.accept()
